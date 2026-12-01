@@ -615,6 +615,24 @@ def check_data(data: TermData) -> list[Issue]:
         if len(fixed) > sessions:
             err("bad_fixed", f"{where}: more fixed slots than sessions.", section=sec)
 
+    # lab assistants / technical staff may only be allotted to laboratory sessions
+    lab_staff = {t.id for t in data.teachers if t.cadre.strip().lower() in ("lab staff", "lab assistant", "technical staff")}
+    for a in data.allotments:
+        if a.kind != "practical":
+            for t in a.teachers:
+                if t in lab_staff:
+                    sec, sub = sections.get(a.section), subjects.get(a.subject)
+                    err("lab_staff_theory", f"{nm.t(t)} is lab staff and cannot take the {a.kind} {sub.code if sub else '?'} for section {sec.name if sec else '?'}; lab staff only assist in labs.", teacher=t)
+    for c in data.combined:
+        for t in c.teachers:
+            if t in lab_staff:
+                err("lab_staff_theory", f"{nm.t(t)} is lab staff and cannot take the shared class '{c.name}'.", teacher=t)
+    for gkey, items in lab_groups(data).items():
+        for it in items:
+            if it.teachers and all(t in lab_staff for t in it.teachers):
+                sec, sub = sections.get(it.section), subjects.get(it.subject)
+                warn("lab_no_faculty", f"Lab {sub.code if sub else '?'} for section {sec.name if sec else '?'} has only lab staff; add the faculty member in charge.", section=it.section)
+
     for a in data.allotments:
         sec = sections.get(a.section)
         sub = subjects.get(a.subject)

@@ -95,6 +95,16 @@ def test_pdfs_render():
         assert entity_pdf(d, flats, "Final Time Table", kind)[:5] == b"%PDF-"
 
 
+def test_lab_staff_cannot_take_theory():
+    d = demo_data()
+    assert not [i for i in check_data(d) if i.code == "lab_staff_theory"]  # the real allotment is clean
+    anand = next(t for t in d.teachers if t.short == "Anand")
+    assert anand.cadre == "Lab staff"
+    d.allotments[0].teachers = [anand.id]
+    errs = [i for i in check_data(d) if i.code == "lab_staff_theory"]
+    assert errs and errs[0].severity == "error"
+
+
 def test_excel_round_trip_keeps_every_field():
     from app.excel_io import export_data, import_data
 
