@@ -361,6 +361,16 @@ table.slots td.on { background: var(--blue); }
 /* public page */
 body.public #menubar { display: none; }
 
+/* CIE test tables */
+table.data.cie tr.sep td { background: #bdbdbd; height: 6px; padding: 0; }
+table.data tr.bad-row td { background: #fdecec; }
+table.data tr.warn-row td { background: #fff7e6; }
+table.data td.clickable { cursor: pointer; }
+table.data td.clickable:hover { background: var(--blue-l); }
+@media print {
+  body.faculty-print .grid2 { display: none !important; }
+}
+
 .print-head, .sigs, .print-only { display: none; }
 
 @media print {

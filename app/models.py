@@ -162,6 +162,19 @@ class Section(_Base):
     batches: int = Field(2, ge=1, le=6)
     home_room: Optional[str] = None
     blocked: SlotList = Field(default_factory=list)  # this section never has class here
+    # CIE / IA tests: the halls the section writes in (half the class in each) and its USNs in roll order
+    test_rooms: list[str] = Field(default_factory=list)
+    usns: list[str] = Field(default_factory=list)
+
+    @field_validator("usns")
+    @classmethod
+    def _usns(cls, v: list[str]) -> list[str]:
+        out = []
+        for u in v or []:
+            u = str(u).strip().upper()
+            if u and u not in out:
+                out.append(u)
+        return out
 
     @field_validator("blocked")
     @classmethod

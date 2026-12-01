@@ -57,7 +57,22 @@ CREATE TABLE IF NOT EXISTS audit (
   detail TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tt_term ON timetables(term_id);
+CREATE TABLE IF NOT EXISTS tests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  term_id INTEGER NOT NULL REFERENCES terms(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  plan TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tests_term ON tests(term_id);
 """
+
+# columns added after the first release (old databases are upgraded on start)
+MIGRATIONS = {
+    "users": {"teacher": "TEXT", "must_change": "INTEGER NOT NULL DEFAULT 0"},
+}
 
 
 class Conflict(Exception):
@@ -72,6 +87,11 @@ def init(path: Optional[Path] = None) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with conn() as c:
         c.executescript(SCHEMA)
+        for table, cols in MIGRATIONS.items():
+            have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
+            for col, decl in cols.items():
+                if col not in have:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
 
 @contextmanager
@@ -127,22 +147,27 @@ def get_user_by_id(uid: int) -> Optional[dict]:
 
 def list_users() -> list[dict]:
     with conn() as c:
-        rows = c.execute("SELECT id, username, role, created_at FROM users ORDER BY username").fetchall()
+        rows = c.execute("SELECT id, username, role, teacher, must_change, created_at FROM users ORDER BY role='faculty', username").fetchall()
     return [dict(r) for r in rows]
 
 
-def create_user(username: str, pw_hash: str, role: str) -> int:
+def create_user(username: str, pw_hash: str, role: str, teacher: Optional[str] = None, must_change: bool = False) -> int:
     with conn() as c:
         cur = c.execute(
-            "INSERT INTO users(username, pw_hash, role, created_at) VALUES (?,?,?,?)",
-            (username, pw_hash, role, time.time()),
+            "INSERT INTO users(username, pw_hash, role, teacher, must_change, created_at) VALUES (?,?,?,?,?,?)",
+            (username, pw_hash, role, teacher, 1 if must_change else 0, time.time()),
         )
         return cur.lastrowid
 
 
-def set_password(uid: int, pw_hash: str) -> None:
+def set_password(uid: int, pw_hash: str, must_change: bool = False) -> None:
     with conn() as c:
-        c.execute("UPDATE users SET pw_hash=? WHERE id=?", (pw_hash, uid))
+        c.execute("UPDATE users SET pw_hash=?, must_change=? WHERE id=?", (pw_hash, 1 if must_change else 0, uid))
+
+
+def set_teacher(uid: int, teacher: Optional[str]) -> None:
+    with conn() as c:
+        c.execute("UPDATE users SET teacher=? WHERE id=?", (teacher, uid))
 
 
 def set_role(uid: int, role: str) -> None:
@@ -300,6 +325,51 @@ def update_timetable(ttid: int, revision: int, **fields) -> int:
 def delete_timetable(ttid: int) -> None:
     with conn() as c:
         c.execute("DELETE FROM timetables WHERE id=?", (ttid,))
+
+
+# ------------------------------------------------------------- CIE tests
+
+
+def list_tests(term_id: int) -> list[dict]:
+    with conn() as c:
+        rows = c.execute("SELECT id, term_id, name, plan, revision, created_at, updated_at FROM tests WHERE term_id=? ORDER BY created_at DESC", (term_id,)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["plan"] = json.loads(d["plan"])
+        out.append(d)
+    return out
+
+
+def create_test(term_id: int, name: str, plan: dict) -> int:
+    now = time.time()
+    with conn() as c:
+        cur = c.execute("INSERT INTO tests(term_id, name, plan, created_at, updated_at) VALUES (?,?,?,?,?)", (term_id, name, json.dumps(plan), now, now))
+        return cur.lastrowid
+
+
+def get_test(test_id: int) -> Optional[dict]:
+    with conn() as c:
+        r = c.execute("SELECT * FROM tests WHERE id=?", (test_id,)).fetchone()
+    if not r:
+        return None
+    d = dict(r)
+    d["plan"] = json.loads(d["plan"])
+    return d
+
+
+def save_test(test_id: int, revision: int, name: str, plan: dict) -> int:
+    with conn() as c:
+        cur = c.execute("UPDATE tests SET name=?, plan=?, revision=revision+1, updated_at=? WHERE id=? AND revision=?",
+                        (name, json.dumps(plan), time.time(), test_id, revision))
+        if cur.rowcount != 1:
+            raise Conflict("This test timetable was changed by someone else. Reload and try again.")
+    return revision + 1
+
+
+def delete_test(test_id: int) -> None:
+    with conn() as c:
+        c.execute("DELETE FROM tests WHERE id=?", (test_id,))
 
 
 def new_token() -> str:

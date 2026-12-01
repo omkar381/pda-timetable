@@ -175,10 +175,19 @@ def demo_data() -> TermData:
         return [tid[x] for x in s.split("/") if x]
 
     sections = []
+    # IA test halls as on the department's CIE sheets (half the class in each hall)
+    test_halls = {"A": ["LH20", "LH21"], "B": ["LH22", "LH24"], "C": ["LH25", "LH26"], "D": ["LH27", "LH28"], "E": ["LH12", "LH13"]}
+    next_roll: dict[str, int] = {}
     for name in WHO:
         sem = name[0]
         branch = "CSD" if name in ("5E", "7D") else "CSE"
-        sections.append(Section(id=f"s_{name.lower()}", name=name, semester=sem, branch=branch, strength=60, batches=2))
+        # sample USNs in roll order (replace with the real class lists)
+        prefix = f"3PD{26 - (int(sem) + 1) // 2}{'CG' if branch == 'CSD' else 'CS'}"
+        first = next_roll.get(prefix, 1)
+        next_roll[prefix] = first + 60
+        sections.append(Section(id=f"s_{name.lower()}", name=name, semester=sem, branch=branch, strength=60, batches=2,
+                                test_rooms=[f"r_{h.lower()}" for h in test_halls[name[1]]],
+                                usns=[f"{prefix}{n:03d}" for n in range(first, first + 60)]))
     secid = {s.name: s.id for s in sections}
 
     allot, labs = [], []

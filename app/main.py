@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, jobs, store
+from . import auth, cie, cie_export, jobs, store
 from .checker import (
     Flat,
     check_data,
@@ -42,7 +42,7 @@ from .expand import TimeGrid, build_units
 from .models import Entry, RawRow, TermData
 from .solver import solve
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
@@ -127,7 +127,13 @@ def current_user(request: Request) -> dict:
         user = store.get_user_by_id(uid) if uid else None
     if not user:
         raise HTTPException(401, "Please log in.")
+    # faculty accounts see only their own timetable and duties
+    if user["role"] == "faculty" and not any(request.url.path.startswith(p) for p in FACULTY_PATHS):
+        raise HTTPException(403, "Faculty accounts can only open My timetable.")
     return user
+
+
+FACULTY_PATHS = ("/api/me", "/api/my", "/api/logout")
 
 
 def need(role: str):
@@ -158,7 +164,7 @@ def login(body: LoginIn, request: Request):
     request.session.clear()
     request.session["uid"] = user["id"]
     store.audit(user["username"], "login")
-    return {"username": user["username"], "role": user["role"], "token": auth.make_token(user)}
+    return {"username": user["username"], "role": user["role"], "must_change": bool(user.get("must_change")), "token": auth.make_token(user)}
 
 
 @app.post("/api/logout")
@@ -170,6 +176,7 @@ def logout(request: Request):
 @app.get("/api/me")
 def me(user: dict = Depends(current_user)):
     return {"username": user["username"], "role": user["role"], "version": VERSION, "offline": OFFLINE,
+            "must_change": bool(user.get("must_change")), "teacher": user.get("teacher"),
             "data_dir": str(store.DATA_DIR) if OFFLINE else None}
 
 
@@ -211,6 +218,8 @@ def users(user: dict = Depends(need("admin"))):
 def add_user(body: UserIn, user: dict = Depends(need("admin"))):
     if body.role not in auth.ROLES:
         raise HTTPException(400, "Unknown role.")
+    if body.role == "faculty":
+        raise HTTPException(400, "Create faculty accounts with “Create faculty accounts”, so each is linked to a faculty member.")
     if not auth.can_manage(user, body.role):
         raise HTTPException(403, "Only the super admin can create an account with this role.")
     try:
@@ -240,6 +249,8 @@ def patch_user(uid: int, body: UserPatch, user: dict = Depends(need("admin"))):
     if body.role and body.role != target["role"]:
         if body.role not in auth.ROLES:
             raise HTTPException(400, "Unknown role.")
+        if (body.role == "faculty") != (target["role"] == "faculty"):
+            raise HTTPException(400, "Faculty accounts stay faculty accounts. Create a separate staff account instead.")
         if not auth.can_manage(user, body.role) or target["id"] == user["id"]:
             raise HTTPException(403, "You cannot give this role.")
         if target["role"] == "superadmin" and store.role_count("superadmin") <= 1:
@@ -254,7 +265,8 @@ def patch_user(uid: int, body: UserPatch, user: dict = Depends(need("admin"))):
             auth.check_password_rules(body.password)
         except ValueError as e:
             raise HTTPException(400, str(e))
-        store.set_password(uid, auth.hash_password(body.password))
+        # a reset password must be changed at the next login (except your own)
+        store.set_password(uid, auth.hash_password(body.password), must_change=target["id"] != user["id"])
     store.audit(user["username"], "user_changed", {"user": target["username"], "new_username": body.username, "role": body.role, "password": bool(body.password)})
     return {"ok": True}
 
@@ -1187,6 +1199,257 @@ def public(token: str):
     if not tt or not tt.get("snapshot"):
         raise HTTPException(404, "This timetable is not published.")
     return tt["snapshot"]
+
+
+# ------------------------------------------------------- faculty accounts
+
+
+class FacultyAccountsIn(BaseModel):
+    password: str
+    include_lab_staff: bool = True
+
+
+@app.post("/api/terms/{tid}/faculty-accounts")
+def faculty_accounts(tid: int, body: FacultyAccountsIn, user: dict = Depends(need("admin"))):
+    _, data = load_term(tid)
+    try:
+        auth.check_password_rules(body.password)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    linked = {(u.get("teacher") or "").lower() for u in store.list_users() if u["role"] == "faculty"}
+    pw = auth.hash_password(body.password)
+    created, skipped = [], []
+    for t in data.teachers:
+        key = t.short or t.name
+        if not body.include_lab_staff and t.cadre.strip().lower() in cie.LAB_CADRES:
+            continue
+        if key.lower() in linked:
+            skipped.append(t.name)
+            continue
+        base = auth.faculty_username(t.short, t.name)
+        uname, n = base, 2
+        while store.get_user(uname):
+            uname, n = f"{base}{n}", n + 1
+        store.create_user(uname, pw, "faculty", teacher=key, must_change=True)
+        linked.add(key.lower())
+        created.append({"username": uname, "name": t.name})
+    store.audit(user["username"], "faculty_accounts_created", {"term": tid, "count": len(created)})
+    return {"created": created, "skipped": skipped}
+
+
+def _teacher_term(key: str):
+    """The most recently changed term that has this faculty member."""
+    k = (key or "").strip().lower()
+    for t in store.list_terms():
+        term, data = load_term(t["id"])
+        tch = next((x for x in data.teachers if (x.short or x.name).strip().lower() == k), None)
+        if tch:
+            return term, data, tch
+    return None, None, None
+
+
+@app.get("/api/my")
+def my_timetable(user: dict = Depends(current_user)):
+    key = user.get("teacher")
+    if user["role"] != "faculty" or not key:
+        raise HTTPException(400, "This page is for faculty accounts.")
+    term, data, tch = _teacher_term(key)
+    if tch is None:
+        return {"teacher": None, "message": "Your name is not in any term yet. Ask the HOD."}
+    tts = store.list_timetables(term["id"])
+    pick = next((t for t in tts if t["status"] == "final"), None) or next((t for t in tts if t["published"]), None)
+    flats_out = []
+    if pick:
+        tt = load_tt(pick["id"])
+        flats, _, _ = tt_flats(data, tt)
+        flats_out = [flat_dict(f) for f in flats if tch.id in f.teachers]
+    duties = []
+    for row in store.list_tests(term["id"]):
+        try:
+            plan = cie.TestPlan.model_validate(row["plan"])
+            view = cie.build(data, plan)
+        except Exception:
+            continue
+        for d in view["duties"]:
+            if d["teacher"] == tch.id:
+                duties += [{**x, "test": row["name"]} for x in d["items"]]
+    duties.sort(key=lambda x: (x["date"], x["time_text"]))
+    st = data.settings
+    return {
+        "teacher": {"id": tch.id, "name": tch.name, "short": tch.short, "designation": tch.designation},
+        "term": {"id": term["id"], "name": term["name"], "label": st.term_label},
+        "timetable": {"name": pick["name"], "status": pick["status"]} if pick else None,
+        "settings": {"days": st.days, "periods": [p.model_dump() for p in st.periods], "closed": st.closed, "institution": st.institution,
+                     "society": st.society, "department": st.department, "signatures": st.signatures},
+        "flats": flats_out,
+        "names": {
+            "section": {s.id: s.name for s in data.sections},
+            "room": {r.id: r.name for r in data.rooms},
+            "teacher": {t.id: t.short or t.name for t in data.teachers},
+            "subject": {s.id: s.short or s.code for s in data.subjects},
+        },
+        "duties": duties,
+    }
+
+
+# --------------------------------------------------------------- CIE tests
+
+
+class TestIn(BaseModel):
+    name: str = Field("1st IA Test", min_length=1, max_length=80)
+    dates: list[str] = Field(default_factory=list)
+    semesters: list[str] = Field(default_factory=list)
+    times: dict[str, list[dict]] = Field(default_factory=dict)
+    exclude: list[str] = Field(default_factory=list)
+    max_per_day: int = Field(2, ge=1, le=6)
+
+
+def _plan_from(body: TestIn, data: TermData, keep: Optional[cie.TestPlan] = None) -> cie.TestPlan:
+    sems = [s for s in body.semesters if s in cie.semesters_of(data)]
+    if not sems:
+        raise HTTPException(400, "Choose at least one semester.")
+    if not body.dates:
+        raise HTTPException(400, "Add the test dates.")
+    tids = {t.id for t in data.teachers}
+    try:
+        return cie.TestPlan(name=body.name, dates=body.dates, semesters=sems,
+                            times={s: body.times.get(s) or cie.default_times(s) for s in sems},
+                            exclude=[t for t in body.exclude if t in tids], max_per_day=body.max_per_day)
+    except ValidationError as e:
+        raise HTTPException(400, "; ".join(str(x.get("msg", "")).replace("Value error, ", "") for x in e.errors()))
+
+
+def load_test(test_id: int) -> tuple[dict, TermData, cie.TestPlan]:
+    row = store.get_test(test_id)
+    if not row:
+        raise HTTPException(404, "Test timetable not found.")
+    _, data = load_term(row["term_id"])
+    return row, data, cie.TestPlan.model_validate(row["plan"])
+
+
+def _test_view(row: dict, data: TermData, plan: cie.TestPlan, messages=None) -> dict:
+    view = cie.build(data, plan)
+    return {
+        "test": {"id": row["id"], "term_id": row["term_id"], "name": row["name"], "revision": row["revision"], "updated_at": row["updated_at"]},
+        "plan": plan.model_dump(),
+        "messages": messages or [],
+        "teachers": [{"id": t.id, "name": t.name, "short": t.short, "lab": t.cadre.strip().lower() in cie.LAB_CADRES} for t in data.teachers],
+        "semesters": cie.semesters_of(data),
+        **view,
+    }
+
+
+@app.get("/api/terms/{tid}/tests")
+def list_tests(tid: int, _: dict = Depends(current_user)):
+    _, data = load_term(tid)
+    out = []
+    for r in store.list_tests(tid):
+        p = r["plan"]
+        out.append({"id": r["id"], "name": r["name"], "semesters": p.get("semesters", []), "dates": p.get("dates", []), "updated_at": r["updated_at"]})
+    sems = cie.semesters_of(data)
+    return {"tests": out, "semesters": sems, "default_times": {s: cie.default_times(s) for s in sems},
+            "teachers": [{"id": t.id, "name": t.name, "lab": t.cadre.strip().lower() in cie.LAB_CADRES} for t in data.teachers]}
+
+
+@app.post("/api/terms/{tid}/tests")
+def create_test(tid: int, body: TestIn, user: dict = Depends(need("editor"))):
+    _, data = load_term(tid)
+    plan, msgs = cie.generate(data, _plan_from(body, data))
+    test_id = store.create_test(tid, plan.name, plan.model_dump())
+    store.audit(user["username"], "test_created", {"term": tid, "test": test_id, "name": plan.name})
+    row, data, plan = load_test(test_id)
+    return _test_view(row, data, plan, msgs)
+
+
+@app.get("/api/tests/{test_id}")
+def get_test(test_id: int, _: dict = Depends(current_user)):
+    row, data, plan = load_test(test_id)
+    return _test_view(row, data, plan)
+
+
+class TestSaveIn(TestIn):
+    revision: int
+    regenerate: bool = True
+
+
+@app.put("/api/tests/{test_id}")
+def save_test(test_id: int, body: TestSaveIn, user: dict = Depends(need("editor"))):
+    row, data, old = load_test(test_id)
+    plan = _plan_from(body, data)
+    msgs: list[str] = []
+    if body.regenerate:
+        plan, msgs = cie.generate(data, plan)
+    else:
+        plan.slots, plan.people = old.slots, old.people
+    rev = store.save_test(test_id, body.revision, plan.name, plan.model_dump())
+    store.audit(user["username"], "test_changed", {"test": test_id, "regenerated": body.regenerate})
+    row, data, plan = load_test(test_id)
+    return _test_view(row, data, plan, msgs)
+
+
+class TestMoveIn(BaseModel):
+    revision: int
+    paper: str
+    slot: list[int] = Field(min_length=2, max_length=2)
+
+
+@app.post("/api/tests/{test_id}/move")
+def move_paper(test_id: int, body: TestMoveIn, user: dict = Depends(need("editor"))):
+    row, data, plan = load_test(test_id)
+    if body.paper not in {p.key for p in cie.papers(data, plan.semesters)}:
+        raise HTTPException(400, "Unknown paper.")
+    d, s = body.slot
+    if not (0 <= d < len(plan.dates) and 0 <= s < 6):
+        raise HTTPException(400, "No such session.")
+    plan.slots[body.paper] = [d, s]
+    plan.people = cie.assign_people(data, plan, only={body.paper})
+    store.save_test(test_id, body.revision, plan.name, plan.model_dump())
+    store.audit(user["username"], "test_paper_moved", {"test": test_id, "paper": body.paper, "slot": body.slot})
+    row, data, plan = load_test(test_id)
+    return _test_view(row, data, plan)
+
+
+class TestPeopleIn(BaseModel):
+    revision: int
+    row: str
+    staff: Optional[str] = None
+    invig: list[str] = Field(default_factory=list)
+
+
+@app.post("/api/tests/{test_id}/people")
+def set_people(test_id: int, body: TestPeopleIn, user: dict = Depends(need("editor"))):
+    row, data, plan = load_test(test_id)
+    tids = {t.id for t in data.teachers}
+    if any(t not in tids for t in ([body.staff] if body.staff else []) + body.invig):
+        raise HTTPException(400, "Unknown faculty member.")
+    if body.row not in {r["key"] for r in cie.build(data, plan)["rows"]}:
+        raise HTTPException(400, "Unknown row.")
+    plan.people[body.row] = cie.RowPeople(staff=body.staff or None, invig=[t for t in dict.fromkeys(body.invig) if t])
+    store.save_test(test_id, body.revision, plan.name, plan.model_dump())
+    store.audit(user["username"], "test_people_changed", {"test": test_id, "row": body.row})
+    row, data, plan = load_test(test_id)
+    return _test_view(row, data, plan)
+
+
+@app.delete("/api/tests/{test_id}")
+def delete_test(test_id: int, user: dict = Depends(need("editor"))):
+    row, _, _ = load_test(test_id)
+    store.delete_test(test_id)
+    store.audit(user["username"], "test_deleted", {"test": test_id, "name": row["name"]})
+    return {"ok": True}
+
+
+@app.get("/api/tests/{test_id}/export.pdf")
+def test_pdf_export(test_id: int, _: dict = Depends(current_user)):
+    row, data, plan = load_test(test_id)
+    pdf = cie_export.test_pdf(data, plan.name, data.settings.term_label, cie.build(data, plan))
+    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{_safe_name(plan.name)}.pdf"'})
+
+
+@app.get("/api/tests/{test_id}/export.xlsx")
+def test_xlsx_export(test_id: int, _: dict = Depends(current_user)):
+    row, data, plan = load_test(test_id)
+    return _xlsx(cie_export.test_xlsx(data, plan.name, data.settings.term_label, cie.build(data, plan)), plan.name)
 
 
 # ------------------------------------------------------------------ pages

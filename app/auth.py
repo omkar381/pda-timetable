@@ -5,12 +5,14 @@ Roles (highest first):
   admin       HOD; approves timetables as Final, manages editors / viewers
   editor      prepares data and timetables
   viewer      views and prints
+  faculty     a teacher: sees only their own timetable and CIE duties
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import threading
 import time
@@ -21,8 +23,8 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from . import store
 
-ROLES = ("superadmin", "admin", "editor", "viewer")
-RANK = {"viewer": 0, "editor": 1, "admin": 2, "superadmin": 3}
+ROLES = ("superadmin", "admin", "editor", "viewer", "faculty")
+RANK = {"faculty": -1, "viewer": 0, "editor": 1, "admin": 2, "superadmin": 3}
 TOKEN_AGE = 12 * 3600
 
 # Default accounts created on a brand-new installation (change them after the first login;
@@ -68,6 +70,14 @@ def ensure_accounts() -> Optional[str]:
     return f"Created accounts: super admin '{su_user}', HOD admin '{ad_user}'."
 
 
+def faculty_username(short: str, name: str = "") -> str:
+    """Login name for a teacher: the short name in lower case ("Radha B" -> "radha_b")."""
+    base = (short or name or "").strip().lower()
+    base = re.sub(r"^(dr|prof|mr|mrs|ms|miss|sri|smt)\.?\s+", "", base)
+    base = re.sub(r"[^a-z0-9]+", "_", base).strip("_")
+    return base[:40] or "faculty"
+
+
 def secret_key() -> str:
     env = os.environ.get("TT_SECRET_KEY")
     if env:
@@ -105,7 +115,7 @@ def can_manage(actor: dict, target_role: str) -> bool:
     if actor["role"] == "superadmin":
         return True
     if actor["role"] == "admin":
-        return target_role in ("editor", "viewer")
+        return target_role in ("editor", "viewer", "faculty")
     return False
 
 

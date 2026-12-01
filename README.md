@@ -16,9 +16,23 @@ It handles the hard parts of a real engineering-college timetable:
   as few classes as possible, and lists exactly what moved.
 - **Checking a hand-made timetable.** Upload it from Excel and every rule is checked.
 
+## New in version 2.2
+
+- **CIE / IA test timetables** (menu **CIE tests**), in the department's own sheet format:
+  - Choose the test (1st / 2nd / 3rd IA, Improvement), the dates and the semesters.
+  - Theory papers only; two papers a day; each semester at its own times (III 10:00 & 2:30, V 11:30 & 4:00, VII 12:00 & 3:15), so the same halls serve all semesters.
+  - Common papers are written together (a CSD section writes its own equivalent, e.g. 22CG51 with 22CS51). Shared electives are one paper.
+  - Each section sits in its two test halls (Sections page → *IA test halls*), half the class in each, with the **concerned staff** and one **faculty invigilator**. Invigilation is shared fairly, never lab staff, never anyone marked on leave.
+  - Seating by USN range (paste each section's USN list on the Sections page).
+  - Click a subject to move the paper; click the staff cells to change invigilators. Every change is re-checked for hall and people clashes.
+  - PDF (one page per semester, seating, HOD signature, duty chart) and Excel.
+- **Faculty logins** (Administration → Users → *Faculty logins*): one click creates a view-only login for every faculty member
+  (username = short name, e.g. `radha_b`). They must change the first password, then see **Today** (next class and room),
+  their weekly timetable (from the Final or published timetable) and their IA test duties. Nothing else is open to them.
+
 ## New in version 2.1
 
-- **Installable Windows application** (`PDA-Timetable-Setup-2.1.0.exe`):
+- **Installable Windows application** (`PDA-Timetable-Setup-2.2.0.exe`):
   - Works with **no internet**.
   - Opens in its own window with the college emblem.
   - Keeps all data on the computer in `%LOCALAPPDATA%\PDA Timetable\data`.
@@ -43,7 +57,7 @@ These accounts are created only on a new, empty installation. On a public server
 
 ## Install on a college PC (offline)
 
-1. Run **`PDA-Timetable-Setup-2.1.0.exe`**. It installs for the current user, so no administrator rights are needed.
+1. Run **`PDA-Timetable-Setup-2.2.0.exe`**. It installs for the current user, so no administrator rights are needed.
 2. Open **PDA Timetable** from the Start menu or the desktop shortcut.
 3. Log in with one of the accounts above.
 

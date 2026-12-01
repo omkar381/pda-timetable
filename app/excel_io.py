@@ -202,7 +202,7 @@ class Resolver:
 DATA_SHEETS = {
     "Rooms": ["Name", "Type (lecture/lab)", "Capacity", "Shareable lab (yes/no)", "Notes"],
     "Teachers": ["Name", "Short", "Cadre", "Max hours/week", "Unavailable (e.g. Mon P1-P3, Sat)", "Prefer not (same format)", "Notes", "Designation", "Department"],
-    "Sections": ["Name", "Semester", "Branch", "Students", "Lab batches", "Home hall", "Blocked periods (e.g. Sat P5-P7)"],
+    "Sections": ["Name", "Semester", "Branch", "Students", "Lab batches", "Home hall", "Blocked periods (e.g. Sat P5-P7)", "IA test halls", "USNs (roll order, comma separated)"],
     "Subjects": ["Code", "Name", "Short", "L", "T", "P"],
     "Allotments": ["Section", "Subject code", "Teachers", "Kind (lecture/tutorial/practical)", "Times/week", "Periods each", "Room options (blank = any hall)", "Max per day", "Fixed start slots"],
     "Labs": ["Section", "Group", "Subject code", "Teachers", "Lab options (blank = any lab)", "Periods each"],
@@ -261,7 +261,7 @@ def export_data(data: TermData) -> bytes:
             [t.name, t.short, t.cadre, "" if t.max_hours is None else t.max_hours, format_slots(t.unavailable, data), format_slots(t.avoid, data), t.notes, t.designation, t.department]
             for t in data.teachers
         ],
-        "Sections": [[s.name, s.semester, s.branch, s.strength, s.batches, rooms.get(s.home_room, "") if s.home_room else "", format_slots(s.blocked, data)] for s in data.sections],
+        "Sections": [[s.name, s.semester, s.branch, s.strength, s.batches, rooms.get(s.home_room, "") if s.home_room else "", format_slots(s.blocked, data), ", ".join(rooms.get(x, "") for x in s.test_rooms), ", ".join(s.usns)] for s in data.sections],
         "Subjects": [[s.code, s.name, s.short, s.L, s.T, s.P] for s in data.subjects],
         "Allotments": [
             [nm.s(a.section), subj.get(a.subject, "?"), tl(a.teachers), a.kind, a.sessions, a.duration, rl(a.rooms), a.max_per_day, format_slots(a.fixed, data)]
@@ -347,7 +347,8 @@ def import_data(current: TermData, content: bytes) -> TermData:
     def add_section(row):
         name = _cell(row[0])
         kw = dict(name=name, semester=_cell(row[1]), branch=_cell(row[2]), strength=_int(row[3], 60), batches=_int(row[4], 2),
-                  home_room=room_res.one("room", row[5], required=False), blocked=parse_slots(_cell(row[6]), new))
+                  home_room=room_res.one("room", row[5], required=False), blocked=parse_slots(_cell(row[6]), new),
+                  test_rooms=room_res.many("room", row[7]), usns=[u for u in re.split(r"[\s,;]+", _cell(row[8])) if u])
         if old_sections.get(_norm(name)):
             kw["id"] = old_sections[_norm(name)]
         new.sections.append(Section(**kw))

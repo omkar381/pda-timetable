@@ -184,7 +184,8 @@ function pickFile(accept) {
 const uid = (p) => `${p}_${Math.random().toString(16).slice(2, 12)}`;
 const canEdit = () => ME && ["editor", "admin", "superadmin"].includes(ME.role);
 const isAdmin = () => ME && ["admin", "superadmin"].includes(ME.role);
-const ROLE_LABEL = { superadmin: "Super admin", admin: "Admin (HOD)", editor: "Editor", viewer: "Viewer" };
+const ROLE_LABEL = { superadmin: "Super admin", admin: "Admin (HOD)", editor: "Editor", viewer: "Viewer", faculty: "Faculty" };
+const isFaculty = () => ME && ME.role === "faculty";
 const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
 const slotName = (st, d, p) => `${st.days[d] ?? "?"} · P${st.periods[p]?.label ?? p + 1}`;
 
@@ -302,6 +303,10 @@ function renderSide() {
   const link = (label, ic, href, key) => h("div", { class: "mitem" + (NAV === key ? " on" : "") }, h("a", { href }, icon(ic, 15), label));
   const t = CTX ? (k) => `#/term/${CTX.termId}/${k}` : null;
   const di = (k, label, ic) => h("a", { href: t(k), class: NAV === k ? "on" : "" }, icon(ic, 15), label);
+  if (isFaculty()) {
+    $menu.replaceChildren(link("My timetable", "calendar", "#/", "my"), link("My account", "user", "#/account", "account"));
+    return;
+  }
   const items = [link("Home", "home", "#/", "home")];
   if (CTX) {
     items.push(
@@ -312,6 +317,7 @@ function renderSide() {
       drop("Planning", "clipboard", ["allotments", "labs", "combined"], [
         di("allotments", "Class allotment", "clipboard"), di("labs", "Lab batches", "flask"), di("combined", "Shared & fixed activities", "share")]),
       link("Timetables", "calendar", t("timetables"), "timetables"),
+      link("CIE tests", "clipboard", t("tests"), "tests"),
       link("Import & export", "transfer", t("excel"), "excel"),
     );
   }
@@ -326,6 +332,7 @@ const TERM_NAV = [
   { g: "Term" },
   { k: "overview", l: "Overview", i: "home" },
   { k: "timetables", l: "Timetables", i: "calendar" },
+  { k: "tests", l: "CIE tests", i: "clipboard" },
   { g: "Master data" },
   { k: "settings", l: "Settings", i: "settings" },
   { k: "rooms", l: "Rooms & labs", i: "door" },
@@ -362,6 +369,13 @@ async function route() {
   renderFoot();
   if (!ME) return viewLogin();
   try {
+    if (ME.must_change) return viewAccount(true);
+    if (isFaculty()) {
+      CTX = null;
+      if (parts[0] === "account") return viewAccount();
+      return await viewMy();
+    }
+    if (parts[0] === "test") return await viewTest(+parts[1]);
     if (parts[0] === "term") return await viewTerm(+parts[1], parts[2] || "overview");
     if (parts[0] === "tt") return await viewTT(+parts[1]);
     CTX = null;
@@ -434,7 +448,7 @@ function viewLogin() {
           h("label", { class: "field" }, "Username", u),
           h("label", { class: "field" }, "Password", p),
           h("button", { class: "primary", onclick: go }, "Login"),
-          h("div", { class: "note" }, "Use the account issued by the department administrator. On a new installation the administrator password is in data/FIRST_ADMIN_PASSWORD.txt on the server.")))),
+          h("div", { class: "note" }, "Use the account issued by the department. Faculty: your username is your short name (for example radha_b); change the first password the HOD gives you.")))),
   );
   renderFoot();
   u.focus();
@@ -559,7 +573,7 @@ async function viewTerm(id, tab) {
   setCrumbs([{ label: "Academic terms", href: "#/" }, { label: T.name, href: `#/term/${id}/overview` }, { label: TAB_TITLES[tab] || tab }]);
   const body = h("div");
   $main.replaceChildren(body, saveBar());
-  const views = { overview: tabOverview, settings: tabSettings, excel: tabExcel, timetables: tabTimetables };
+  const views = { overview: tabOverview, settings: tabSettings, excel: tabExcel, timetables: tabTimetables, tests: tabTests };
   if (views[tab]) await views[tab](body);
   else if (COLS[tab]) tabTable(body, tab);
   else body.append(callout("This page does not exist."));
@@ -803,7 +817,7 @@ const COLS = {
   },
   sections: {
     title: "Sections", prefix: "s", sub: "Each class section with its strength and lab batches (60 students, 2 batches = 30 + 30). “Blocked” periods are never used for that section.",
-    make: () => ({ name: "", semester: "", branch: "CSE", strength: 60, batches: 2, home_room: null, blocked: [] }),
+    make: () => ({ name: "", semester: "", branch: "CSE", strength: 60, batches: 2, home_room: null, blocked: [], test_rooms: [], usns: [] }),
     cols: [
       { k: "name", l: "Section", t: "text", req: true, w: "80px" },
       { k: "semester", l: "Semester", t: "text", w: "70px" },
@@ -812,6 +826,8 @@ const COLS = {
       { k: "batches", l: "Lab batches", t: "int", min: 1 },
       { k: "home_room", l: "Home hall", t: "select", o: opt.halls, none: "Any hall" },
       { k: "blocked", l: "Blocked periods", t: "slots" },
+      { k: "test_rooms", l: "IA test halls", t: "multi", o: opt.halls, emptyText: "Automatic" },
+      { k: "usns", l: "USNs (for seating)", t: "usns" },
     ],
   },
   subjects: {
@@ -929,6 +945,19 @@ function tabTable(body, kind) {
       if (!ro) box.addEventListener("click", async () => {
         const got = await pickMany(c.l, c.o(), vals);
         if (got) { r[c.k] = got; markDirty(); draw(); }
+      });
+      return box;
+    }
+    if (c.t === "usns") {
+      const vals = r[c.k] || [];
+      const box = h("div", { class: "chips", title: ro ? "" : "Click to paste the class list" }, h("span", { class: "chip" + (vals.length ? "" : " empty") }, vals.length ? `${vals.length} USNs · ${vals[0]}…` : "None"));
+      if (!ro) box.addEventListener("click", async () => {
+        const ta = h("textarea", { rows: 12, style: "width:100%;font-family:monospace", placeholder: "3PD24CS001\n3PD24CS002\n…" });
+        ta.value = vals.join("\n");
+        const v = await modal(`USNs of ${r.name || "this section"}`, h("div", { class: "stack" },
+          h("p", { class: "muted small", style: "margin:0" }, "Paste the class list in roll order (one per line, or separated by commas). For IA tests the list is split between the section's halls, e.g. 001-036 in LH20 and 037-070 in LH21."), ta),
+          [{ label: "Cancel", value: null }, { label: "Save", value: "ok", primary: true }]);
+        if (v === "ok") { r[c.k] = [...new Set(ta.value.split(/[\s,;]+/).map((x) => x.trim().toUpperCase()).filter(Boolean))]; markDirty(); draw(); }
       });
       return box;
     }
@@ -1662,13 +1691,13 @@ async function viewUsers() {
   const rows = users.map((u) => {
     const self = u.username === ME.username;
     const manage = u.can_manage;
-    const roleCell = manage
+    const roleCell = manage && u.role !== "faculty"
       ? h("select", { onchange: (e) => guarded(async () => { await api("PATCH", `/api/users/${u.id}`, { role: e.target.value }); toast("Role changed."); viewUsers(); }) },
         assignable.map((r) => h("option", { value: r, selected: r === u.role }, ROLE_LABEL[r])))
       : badge(ROLE_LABEL[u.role] || u.role, u.role === "superadmin" ? "brand" : u.role === "admin" ? "info" : "neutral");
     return h("tr", null,
-      h("td", null, h("b", null, u.username), self ? h("span", { class: "muted small" }, "  (you)") : null),
-      h("td", null, roleCell),
+      h("td", null, h("b", null, u.username), self ? h("span", { class: "muted small" }, "  (you)") : null, u.must_change ? h("div", { class: "muted small" }, "first password not changed yet") : null),
+      h("td", null, roleCell, u.teacher ? h("div", { class: "muted small" }, u.teacher) : null),
       h("td", null, fmtTime(u.created_at)),
       h("td", null, h("div", { class: "row end" },
         manage ? btn("Change username", null, async () => { const n = await prompt("Change username", `New username for ${u.username}`, u.username); if (n && n !== u.username) guarded(async () => { await api("PATCH", `/api/users/${u.id}`, { username: n }); toast("Username changed."); viewUsers(); }); }, "sm") : null,
@@ -1689,9 +1718,11 @@ async function viewUsers() {
           h("tr", null, h("td", null, h("b", null, "Super admin")), h("td", { class: "small" }, "Everything, including HOD account and password")),
           h("tr", null, h("td", null, h("b", null, "Admin (HOD)")), h("td", { class: "small" }, "Approves Final timetables, manages editors and viewers, deletes terms")),
           h("tr", null, h("td", null, h("b", null, "Editor")), h("td", { class: "small" }, "Prepares master data and timetables")),
-          h("tr", null, h("td", null, h("b", null, "Viewer")), h("td", { class: "small" }, "Views, prints and downloads")))))),
+          h("tr", null, h("td", null, h("b", null, "Viewer")), h("td", { class: "small" }, "Views, prints and downloads")),
+          h("tr", null, h("td", null, h("b", null, "Faculty")), h("td", { class: "small" }, "Sees only their own timetable and IA test duties")))))),
       card("User accounts", `${users.length} account(s)`, h("div", { class: "tablewrap" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, ["Username", "Role", "Created", "Actions"].map((x) => h("th", null, x)))), h("tbody", null, rows))))),
+    card("Faculty logins", "Every faculty member gets a view-only login to see their own timetable and IA test duties", facultyLogins()),
     card("Activity log", "Latest 100 actions", audit),
   );
   const log = await api("GET", "/api/audit");
@@ -1700,7 +1731,7 @@ async function viewUsers() {
   audit.className = "";
 }
 
-function viewAccount() {
+function viewAccount(forced = false) {
   NAV = "account";
   renderSide();
   setCrumbs([{ label: "My account" }]);
@@ -1709,13 +1740,318 @@ function viewAccount() {
   const n2 = h("input", { type: "password" });
   const go = () => {
     if (n1.value !== n2.value) return toast("The two new passwords are different.", true);
-    guarded(async () => { const r = await api("POST", "/api/me/password", { old: old.value, new: n1.value }); if (r.token) setToken(r.token); toast("Password changed."); old.value = n1.value = n2.value = ""; });
+    guarded(async () => {
+      const r = await api("POST", "/api/me/password", { old: old.value, new: n1.value });
+      if (r.token) setToken(r.token);
+      toast("Password changed.");
+      old.value = n1.value = n2.value = "";
+      if (ME.must_change) { ME.must_change = false; location.hash = "#/"; route(); }
+    });
   };
   $main.replaceChildren(
     pageHead("My account", `Signed in as ${ME.username} — ${ROLE_LABEL[ME.role] || ME.role}.`),
+    forced ? callout("Please choose your own password before you continue. The first password was given by the department.", "warn", "key") : null,
     h("div", { style: "max-width:440px" }, card("Change password", "Use at least 8 characters", h("div", { class: "card-b stack" },
       h("label", { class: "field" }, "Current password", old), h("label", { class: "field" }, "New password", n1), h("label", { class: "field" }, "Repeat new password", n2),
       h("div", null, btn("Change password", "key", go, "primary"))))),
+  );
+}
+
+/* ====================================================================== faculty logins (admin) */
+function facultyLogins() {
+  const box = h("div", { class: "card-b stack" });
+  const termSel = h("select");
+  const pw = h("input", { type: "text", placeholder: "first password, at least 8 characters", style: "width:260px" });
+  const lab = h("input", { type: "checkbox", checked: true });
+  const result = h("div");
+  api("GET", "/api/terms").then((r) => termSel.replaceChildren(...r.terms.map((t) => h("option", { value: t.id }, t.name)))).catch(() => {});
+  const go = () => guarded(async () => {
+    if (!termSel.value) return toast("Create a term with the faculty list first.", true);
+    const r = await api("POST", `/api/terms/${termSel.value}/faculty-accounts`, { password: pw.value, include_lab_staff: lab.checked });
+    result.replaceChildren(
+      callout(`${r.created.length} login(s) created${r.skipped.length ? `, ${r.skipped.length} already had one` : ""}. Each person must change the first password when they log in.`, "", "check"),
+      r.created.length ? h("div", { class: "tablewrap", style: "max-height:320px" }, h("table", { class: "data" }, h("thead", null, h("tr", null, h("th", null, "Faculty"), h("th", null, "Username"))),
+        h("tbody", null, r.created.map((x) => h("tr", null, h("td", null, x.name), h("td", null, h("code", null, x.username))))))) : null);
+    toast("Faculty logins created.");
+  });
+  box.append(
+    h("p", { class: "muted small", style: "margin:0" }, "Creates one login per faculty member of the chosen term. Username = short name in small letters (e.g. “Radha B” → radha_b). Give everyone the same first password; each one is asked to change it at the first login. People who already have a login are skipped."),
+    h("div", { class: "row", style: "gap:14px;align-items:flex-end" },
+      h("label", { class: "field" }, "Faculty list from term", termSel),
+      h("label", { class: "field" }, "First password", pw),
+      h("label", { class: "row", style: "gap:6px" }, lab, "Include lab staff"),
+      btn("Create faculty logins", "users", go, "primary")),
+    result,
+  );
+  return box;
+}
+
+/* ====================================================================== CIE / IA tests */
+const IA_NAMES = ["1st IA Test", "2nd IA Test", "3rd IA Test", "Improvement Test"];
+const romanSem = (s) => ({ 1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII" })[+s] || s;
+const ddmmyy = (iso) => { const [y, m, d] = iso.split("-"); return `${d}-${m}-${y.slice(2)}`; };
+
+// The settings form used to create a test timetable and to change it later.
+function testForm(meta, plan) {
+  const name = h("input", { type: "text", value: plan?.name || IA_NAMES[0], list: "ia-names", style: "width:200px" });
+  const names = h("datalist", { id: "ia-names" }, IA_NAMES.map((n) => h("option", { value: n })));
+  const dates = (plan?.dates?.length ? plan.dates : ["", "", ""]).slice();
+  const dateBox = h("div", { class: "row", style: "gap:8px" });
+  const drawDates = () => dateBox.replaceChildren(
+    ...dates.map((d, i) => h("span", { class: "row", style: "gap:2px" },
+      h("input", { type: "date", value: d, oninput: (e) => { dates[i] = e.target.value; } }),
+      dates.length > 1 ? h("button", { class: "sm ghost icon-only", title: "Remove date", onclick: () => { dates.splice(i, 1); drawDates(); } }, icon("x", 14)) : null)),
+    btn("Add date", "plus", () => { dates.push(""); drawDates(); }, "sm"));
+  drawDates();
+  const chosen = new Set(plan?.semesters || []);
+  const times = JSON.parse(JSON.stringify(plan?.times || {}));
+  const semBox = h("div", { class: "stack" });
+  const drawSems = () => semBox.replaceChildren(...meta.semesters.map((s) => {
+    const on = chosen.has(s);
+    const t = (times[s] ||= JSON.parse(JSON.stringify(meta.default_times[s] || [{ start: "10:00", end: "11:15" }, { start: "14:30", end: "15:45" }])));
+    return h("div", { class: "row", style: "gap:10px;align-items:center" },
+      h("label", { class: "row", style: "gap:6px;min-width:110px" }, h("input", { type: "checkbox", checked: on, onchange: (e) => { if (e.target.checked) chosen.add(s); else chosen.delete(s); drawSems(); } }), h("b", null, `${romanSem(s)} sem`)),
+      on ? t.map((x, i) => h("span", { class: "row", style: "gap:4px" }, h("span", { class: "muted small" }, `Session ${i + 1}`),
+        h("input", { type: "time", value: x.start, oninput: (e) => { x.start = e.target.value; } }), "–",
+        h("input", { type: "time", value: x.end, oninput: (e) => { x.end = e.target.value; } }))) : h("span", { class: "muted small" }, "not in this test"));
+  }));
+  drawSems();
+  let exclude = (plan?.exclude || []).slice();
+  const exBox = h("div", { class: "chips", title: "Click to change" });
+  const teacherOpts = () => meta.teachers.filter((t) => !t.lab).map((t) => [t.id, t.name]);
+  const drawEx = () => {
+    const m = Object.fromEntries(meta.teachers.map((t) => [t.id, t.name]));
+    exBox.replaceChildren(...(exclude.length ? exclude.map((x) => h("span", { class: "chip" }, m[x] || "?")) : [h("span", { class: "chip empty" }, "Nobody")]));
+  };
+  exBox.addEventListener("click", async () => { const got = await pickMany("Faculty on leave / not available for invigilation", teacherOpts(), exclude); if (got) { exclude = got; drawEx(); } });
+  drawEx();
+  const perDay = h("input", { type: "number", min: 1, max: 6, value: plan?.max_per_day || 2, style: "width:70px" });
+  const el = h("div", { class: "stack" },
+    h("div", { class: "row", style: "gap:16px;align-items:flex-end" }, h("label", { class: "field" }, "Test", name, names), h("label", { class: "field" }, "Papers per day (max)", perDay)),
+    h("div", { class: "field" }, h("span", null, "Test dates ", h("small", null, "(from the calendar of events — change them if the test is moved)")), dateBox),
+    h("div", { class: "field" }, h("span", null, "Semesters and session times ", h("small", null, "(each semester at its own time, so the same halls serve all)")), semBox),
+    h("div", { class: "field" }, h("span", null, "Faculty on leave ", h("small", null, "(never given invigilation)")), exBox),
+  );
+  const value = () => ({
+    name: name.value.trim() || IA_NAMES[0],
+    dates: dates.filter(Boolean),
+    semesters: meta.semesters.filter((s) => chosen.has(s)),
+    times: Object.fromEntries([...chosen].map((s) => [s, times[s]])),
+    exclude,
+    max_per_day: +perDay.value || 2,
+  });
+  return { el, value };
+}
+
+async function tabTests(body) {
+  const meta = await api("GET", `/api/terms/${T.id}/tests`);
+  const ro = !canEdit();
+  const form = testForm(meta, null);
+  const busy = h("div");
+  const make = () => {
+    if (!needSaved()) return;
+    guarded(async () => {
+      busy.replaceChildren(h("div", { class: "progress" }, h("span", { class: "spinner" }), h("b", null, "Preparing the test timetable…")));
+      try {
+        const r = await api("POST", `/api/terms/${T.id}/tests`, form.value());
+        location.hash = `#/test/${r.test.id}`;
+      } finally { busy.replaceChildren(); }
+    });
+  };
+  body.append(
+    pageHead("CIE tests", "IA test timetables in the department format: two papers a day, common papers together, two halls per section, concerned staff + invigilator, USN seating."),
+    ro ? null : card("New IA test timetable", "Theory subjects only — labs are left out automatically.", h("div", { class: "card-b stack" },
+      form.el,
+      callout("Semesters that use the same halls at overlapping times cannot write on the same date (for example V sem at 11:30 and VII sem at 12:00). Make a separate test timetable for them, as the department does for VII sem."),
+      h("div", { class: "row" }, btn("Prepare test timetable", "wand", make, "primary")), busy)),
+    card("Test timetables of this term", `${meta.tests.length} test timetable(s)`, h("div", { class: "tablewrap" }, h("table", { class: "data" },
+      h("thead", null, h("tr", null, ["Test", "Semesters", "Dates", "Last changed", ""].map((x) => h("th", null, x)))),
+      h("tbody", null, meta.tests.length ? meta.tests.map((t) => h("tr", null,
+        h("td", null, h("a", { href: `#/test/${t.id}`, style: "font-weight:600" }, t.name)),
+        h("td", null, t.semesters.map((s) => romanSem(s) + " sem").join(", ")),
+        h("td", null, t.dates.map(ddmmyy).join(", ")),
+        h("td", null, fmtTime(t.updated_at)),
+        h("td", null, btn("Open", "chevronRight", () => (location.hash = `#/test/${t.id}`), "sm")))) : h("tr", null, h("td", { colspan: 5 }, h("div", { class: "empty-state" }, icon("clipboard", 32), h("div", null, "No test timetables yet.")))))))),
+  );
+}
+
+let TS = null; // current test view
+
+async function viewTest(id, data = null) {
+  const r = data || (await api("GET", `/api/tests/${id}`));
+  TS = r;
+  if (!T || T.id !== r.test.term_id) await loadTerm(r.test.term_id);
+  CTX = { termId: T.id, termName: T.name };
+  NAV = "tests";
+  renderSide();
+  setCrumbs([{ label: "Academic terms", href: "#/" }, { label: T.name, href: `#/term/${T.id}/overview` }, { label: "CIE tests", href: `#/term/${T.id}/tests` }, { label: r.test.name }]);
+  drawTest();
+}
+
+function drawTest() {
+  const r = TS;
+  const ro = !canEdit();
+  const tid = r.test.id;
+  const tname = Object.fromEntries(r.teachers.map((t) => [t.id, t.name]));
+  const post = (url, body) => guarded(async () => { const x = await api("POST", url, { revision: TS.test.revision, ...body }); viewTest(tid, x); });
+
+  const edit = async () => {
+    const meta = { semesters: r.semesters, default_times: {}, teachers: r.teachers };
+    const f = testForm(meta, r.plan);
+    const v = await modal("Change dates, semesters or times", f.el, [{ label: "Cancel", value: null }, { label: "Save and prepare again", value: "ok", primary: true }], true);
+    if (v !== "ok") return;
+    guarded(async () => { const x = await api("PUT", `/api/tests/${tid}`, { revision: TS.test.revision, regenerate: true, ...f.value() }); viewTest(tid, x); toast("Test timetable prepared again."); });
+  };
+  const again = async () => {
+    if (!(await confirmBox("Prepare the whole test timetable again? Your manual changes to sessions and invigilators will be replaced.", "Prepare again"))) return;
+    guarded(async () => { const x = await api("PUT", `/api/tests/${tid}`, { revision: TS.test.revision, regenerate: true, ...r.plan }); viewTest(tid, x); toast("Prepared again."); });
+  };
+  const del = async () => {
+    if (!(await confirmBox(`Delete “${r.test.name}”? This cannot be undone.`, "Delete", true))) return;
+    guarded(async () => { await api("DELETE", `/api/tests/${tid}`); location.hash = `#/term/${r.test.term_id}/tests`; });
+  };
+  const movePaper = async (row) => {
+    const paper = r.papers.find((p) => p.key === row.paper);
+    const sel = h("select", null, r.dates.flatMap((d, di) => Array.from({ length: paper.sessions }, (_, si) => {
+      const t = r.sessions[row.sem]?.[si]?.text || `Session ${si + 1}`;
+      return h("option", { value: `${di},${si}`, selected: paper.slot && paper.slot[0] === di && paper.slot[1] === si }, `${d.text} (${d.weekday}) · ${t}`);
+    })));
+    const v = await modal(`Move ${row.subject}`, h("div", { class: "stack" }, h("p", { class: "muted small", style: "margin:0" }, "All sections writing this paper move together. Invigilators for it are chosen again; the check shows any clash."), h("label", { class: "field" }, "Session", sel)),
+      [{ label: "Cancel", value: null }, { label: "Move", value: "ok", primary: true }]);
+    if (v === "ok") post(`/api/tests/${tid}/move`, { paper: row.paper, slot: sel.value.split(",").map(Number) });
+  };
+  const people = async (row) => {
+    const staff = h("select", null, h("option", { value: "" }, "— none —"), r.teachers.filter((t) => !t.lab).map((t) => h("option", { value: t.id, selected: t.id === row.staff }, t.name)));
+    let inv = row.invig.slice();
+    const invBox = h("div", { class: "chips", title: "Click to change" });
+    const drawInv = () => invBox.replaceChildren(...(inv.length ? inv.map((x) => h("span", { class: "chip" }, tname[x] || "?")) : [h("span", { class: "chip empty" }, "Nobody")]));
+    invBox.addEventListener("click", async () => { const got = await pickMany("Invigilators", r.teachers.filter((t) => !t.lab).map((t) => [t.id, t.name]), inv); if (got) { inv = got; drawInv(); } });
+    drawInv();
+    const v = await modal(`${row.class} · ${row.subject} · ${row.date_text || ""}`, h("div", { class: "stack" },
+      h("label", { class: "field" }, "Concerned staff", staff), h("div", { class: "field" }, h("span", null, "Faculty (invigilators)"), invBox),
+      h("p", { class: "muted small", style: "margin:0" }, `Subject teacher(s): ${row.subject_teachers.join(", ") || "—"}. Halls: ${row.room_names.join(" & ")}.`)),
+      [{ label: "Cancel", value: null }, { label: "Save", value: "ok", primary: true }]);
+    if (v === "ok") post(`/api/tests/${tid}/people`, { row: row.key, staff: staff.value || null, invig: inv });
+  };
+
+  const bad = new Set(r.issues.filter((i) => i.severity === "error").flatMap((i) => i.rows));
+  const warn = new Set(r.issues.filter((i) => i.severity === "warning").flatMap((i) => i.rows));
+  const bySem = {};
+  for (const row of r.rows) (bySem[row.sem] ||= []).push(row);
+  const semCards = Object.keys(bySem).sort((a, b) => +a - +b).map((sem) => {
+    const rows = bySem[sem];
+    const trs = [];
+    let last = null;
+    for (const row of rows) {
+      const k = row.slot ? row.slot.join(",") : "none";
+      if (last !== null && k !== last) trs.push(h("tr", { class: "sep" }, h("td", { colspan: 8 })));
+      last = k;
+      trs.push(h("tr", { class: bad.has(row.key) ? "bad-row" : warn.has(row.key) ? "warn-row" : "" },
+        h("td", null, h("b", null, row.class)),
+        h("td", null, row.date_text || h("span", { class: "bad-txt" }, "not placed")),
+        h("td", null, row.time_text || ""),
+        h("td", null, ro ? h("b", null, row.subject) : h("a", { href: "javascript:void 0", title: "Move this paper to another session", onclick: () => movePaper(row) }, h("b", null, row.subject))),
+        h("td", null, row.code),
+        h("td", { class: ro ? "" : "clickable", onclick: ro ? null : () => people(row), title: ro ? null : "Change concerned staff / invigilator" }, row.staff_name || h("span", { class: "muted" }, "—")),
+        h("td", { class: ro ? "" : "clickable", onclick: ro ? null : () => people(row) }, row.invig_names.length ? row.invig_names.map((n) => h("div", null, n)) : h("span", { class: "muted" }, "—")),
+        h("td", null, row.room_names.join(" & "))));
+    }
+    const seen = new Set();
+    const seat = [];
+    for (const row of rows) {
+      if (seen.has(row.section)) continue;
+      seen.add(row.section);
+      for (const s of row.seating) seat.push(h("tr", null, h("td", null, h("b", null, s.room)), h("td", null, row.class), h("td", null, s.usns || h("span", { class: "muted" }, "add USNs on the Sections page")), h("td", { class: "num" }, s.count || "")));
+    }
+    return card(`${romanSem(sem)} semester`, `Sessions: ${(r.sessions[sem] || []).map((x) => x.text).join(" · ")}`, h("div", { class: "card-b stack" },
+      h("div", { class: "tablewrap" }, h("table", { class: "data cie" },
+        h("thead", null, h("tr", null, ["Class", "Date", "Time", "Subject", "Subject code", "Concerned Staff", "Faculty", "Classrooms"].map((x) => h("th", null, x)))), h("tbody", null, trs))),
+      h("h3", { style: "margin:6px 0 0;font-size:14px" }, "Seating arrangements"),
+      h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", null, h("tr", null, ["Room", "Class", "USN range", "Students"].map((x, i) => h("th", { class: i === 3 ? "num" : "" }, x)))), h("tbody", null, seat)))));
+  });
+
+  const dl = menu(btn("Download", "download", null, "", { "aria-haspopup": "true" }), [
+    { label: "Test timetable — PDF", sub: "One page per semester in the department format, with seating and duty chart", icon: "file", run: () => download(`/api/tests/${tid}/export.pdf`) },
+    { label: "Test timetable — Excel", sub: "Same content, editable", icon: "sheet", run: () => download(`/api/tests/${tid}/export.xlsx`) },
+  ]);
+  $main.replaceChildren(
+    pageHead(r.test.name, `${r.plan.semesters.map((s) => romanSem(s) + " sem").join(", ")} · ${r.dates.map((d) => `${d.text} (${d.weekday.slice(0, 3)})`).join(", ")}`,
+      [dl, ro ? null : btn("Change dates & times", "settings", edit), ro ? null : btn("Prepare again", "refresh", again), ro ? null : btn("", "trash", del, "danger", { title: "Delete" })], countBadges(r.counts)),
+    r.messages.length ? callout(r.messages.join(" "), "warn", "alert") : null,
+    card("Check", r.counts.error ? "Fix the errors before printing" : "Rooms, people and sessions are clash-free", h("div", { class: "card-b" }, issueList(r.issues))),
+    ro ? null : callout("Click a subject to move that paper to another session. Click the staff / faculty cells to change who sits in the halls."),
+    ...semCards,
+    card("Invigilation duties", `${r.duties.length} faculty member(s) on duty`, h("div", { class: "tablewrap", style: "max-height:520px" }, h("table", { class: "data" },
+      h("thead", null, h("tr", null, ["Faculty", "Duties", "Details"].map((x, i) => h("th", { class: i === 1 ? "num" : "" }, x)))),
+      h("tbody", null, r.duties.map((d) => h("tr", null, h("td", null, h("b", null, d.name)), h("td", { class: "num" }, d.count),
+        h("td", { class: "small" }, d.items.map((x) => h("div", null, `${x.date_text} · ${x.time_text} · ${x.class} ${x.subject} · ${x.rooms.join(" & ")} · ${x.role}`))))))))),
+  );
+}
+
+/* ====================================================================== faculty: my timetable */
+function periodMinutes(t) {
+  const m = String(t || "").match(/(\d{1,2})[.:](\d{2})/);
+  if (!m) return null;
+  let hh = +m[1];
+  if (hh < 8) hh += 12; // college times are written 12-hour without AM/PM (2.15 = 2:15 PM)
+  return hh * 60 + +m[2];
+}
+
+async function viewMy() {
+  NAV = "my";
+  renderSide();
+  setCrumbs([{ label: "My timetable" }]);
+  const r = await api("GET", "/api/my");
+  if (!r.teacher) {
+    $main.replaceChildren(pageHead("My timetable", null), callout(r.message || "Nothing to show yet."));
+    return;
+  }
+  const st = r.settings;
+  const nm = { section: r.names.section, teacher: r.names.teacher, teacherFull: r.names.teacher, room: r.names.room, subject: r.names.subject };
+  const now = new Date();
+  const wd = now.toLocaleDateString("en-US", { weekday: "short" }).toLowerCase();
+  const di = st.days.findIndex((d) => d.toLowerCase().startsWith(wd.slice(0, 3)));
+  const mins = now.getHours() * 60 + now.getMinutes();
+  const today = di < 0 ? [] : r.flats.filter((f) => f.day === di).sort((a, b) => a.period - b.period);
+  const seen = new Set();
+  const todayRows = [];
+  let nextMarked = false;
+  for (const f of today) {
+    const k = `${f.period}|${f.label}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const p0 = st.periods[f.period], p1 = st.periods[Math.min(st.periods.length - 1, f.period + f.duration - 1)];
+    const a = periodMinutes(p0?.start), b = periodMinutes(p1?.end);
+    let state = "";
+    if (a !== null && b !== null) {
+      if (mins >= b) state = "done";
+      else if (mins >= a) state = "now";
+      else if (!nextMarked) { state = "next"; nextMarked = true; }
+    }
+    todayRows.push(h("tr", { class: state === "done" ? "muted" : "" },
+      h("td", null, h("b", null, `P${p0?.label}${f.duration > 1 ? "–" + p1?.label : ""}`), h("div", { class: "small muted" }, `${p0?.start || ""}–${p1?.end || ""}`)),
+      h("td", null, h("b", null, f.label)),
+      h("td", null, f.sections.map((s) => r.names.section[s] || "?").join(", ")),
+      h("td", null, f.rooms.filter(Boolean).map((x) => r.names.room[x] || "?").join(", ") || "—"),
+      h("td", null, state === "now" ? badge("Now", "ok", true) : state === "next" ? badge("Next", "info", true) : state === "done" ? badge("Over", "neutral") : "")));
+  }
+  const pad = (n) => String(n).padStart(2, "0");
+  const todayISO = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const upcoming = r.duties.filter((d) => d.date >= todayISO);
+  const duties = [...upcoming, ...r.duties.filter((d) => d.date < todayISO).reverse()];
+  $main.replaceChildren(
+    pageHead(`Welcome, ${r.teacher.name}`, `${r.teacher.designation || "Faculty"} · ${r.term.name}${r.timetable ? ` · ${r.timetable.name} (${r.timetable.status === "final" ? "approved by HOD" : "published"})` : ""}`,
+      [btn("Print my timetable", "printer", () => { document.body.classList.add("faculty-print"); window.print(); document.body.classList.remove("faculty-print"); })]),
+    h("div", { class: "grid2" },
+      card(`Today — ${now.toLocaleDateString("en-IN", { weekday: "long", day: "2-digit", month: "long" })}`, di < 0 ? "No classes on this day" : `${todayRows.length} class(es)`,
+        todayRows.length ? h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", null, h("tr", null, ["Period", "Class", "Section", "Room", ""].map((x) => h("th", null, x)))), h("tbody", null, todayRows)))
+          : h("div", { class: "card-b" }, h("div", { class: "empty-state" }, icon("calendar", 28), h("div", null, r.timetable ? "No classes today." : "The timetable is not approved yet.")))),
+      card("IA test duties", duties.length ? `${upcoming.length} upcoming · ${duties.length - upcoming.length} done` : "No duties",
+        duties.length ? h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", null, h("tr", null, ["Date", "Time", "Class", "Hall", "Duty"].map((x) => h("th", null, x)))),
+          h("tbody", null, duties.map((d) => h("tr", { class: d.date < todayISO ? "muted" : "" }, h("td", null, h("b", null, d.date_text), h("div", { class: "small muted" }, d.test)), h("td", null, d.time_text), h("td", null, `${d.class} · ${d.subject}`), h("td", null, d.rooms.join(" & ")), h("td", null, d.date < todayISO ? badge("Over", "neutral") : badge(d.role, d.role === "Invigilator" ? "info" : "brand")))))))
+          : h("div", { class: "card-b" }, h("div", { class: "empty-state" }, icon("clipboard", 28), h("div", null, "No invigilation duty."))))),
+    card("My weekly timetable", r.timetable ? null : "Shown when the HOD approves the timetable as Final or publishes it",
+      h("div", { class: "card-b print-area" }, printHeader(st, `Faculty time table — ${r.teacher.name}`), h("div", { class: "tablewrap" }, entityGrid(st, r.flats, "teacher", r.teacher.id, nm)), signatures(st))),
   );
 }
 
