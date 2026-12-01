@@ -1,0 +1,204 @@
+# Department Timetable
+
+A web app that **makes, checks, edits and publishes** the class timetable for a college
+department. It was built for the CSE & CSD department of PDA College of Engineering,
+Kalaburagi, but it works for any department.
+
+It handles the hard parts of a real engineering-college timetable:
+
+- **Lab batch rotation.** Batch 1 does one lab while batch 2 does another lab in a
+  different room at the same time, then they swap. Every batch does every lab once a week.
+- **Shared classes.** Electives and open electives across several sections; fixed blocks
+  such as the major project, COE, NSS and sports.
+- **No clashes.** No teacher, section, batch, lecture hall or lab is ever in two places at once.
+  Rooms are always big enough, and labs never cross the lunch break.
+- **Teacher changes mid-semester.** "Fix after changes" removes every clash while moving
+  as few classes as possible, and lists exactly what moved.
+- **Checking a hand-made timetable.** Upload it from Excel and every rule is checked.
+
+## New in version 2.1
+
+- **Installable Windows application** (`PDA-Timetable-Setup-2.1.0.exe`):
+  - Works with **no internet**.
+  - Opens in its own window with the college emblem.
+  - Keeps all data on the computer in `%LOCALAPPDATA%\PDA Timetable\data`.
+- **Accounts:**
+  - Super admin `omkar` manages every account, including the HOD's. There is no separate super-admin page: it uses the same Users screen with more rights.
+  - HOD admin `hod_cse` approves timetables as **Final**, which locks editing, and manages editors and viewers.
+- **College rules learned from the printed timetable:**
+  - Saturday is a half day; only COE activities may use Saturday afternoon.
+  - Period VII is kept for labs.
+  - L1 and L5 hold two batches at once.
+- **Internet deployment:** the server on Render and the website on Vercel or Cloudflare Pages.
+
+## Default accounts (change the passwords after the first login)
+
+| Username | Password | Role |
+|---|---|---|
+| `omkar` | `omkarpada@123` | Super admin: everything, including the HOD account |
+| `hod_cse` | `pdacek@1956` | Admin (HOD): approves Final timetables, manages editors and viewers |
+
+These accounts are created only on a new, empty installation. On a public server, set `TT_SUPERADMIN_PASSWORD` and
+`TT_ADMIN_PASSWORD` so that the passwords written in this guide are never used on the internet.
+
+## Install on a college PC (offline)
+
+1. Run **`PDA-Timetable-Setup-2.1.0.exe`**. It installs for the current user, so no administrator rights are needed.
+2. Open **PDA Timetable** from the Start menu or the desktop shortcut.
+3. Log in with one of the accounts above.
+
+- Data and backups stay on that PC, in `%LOCALAPPDATA%\PDA Timetable\data`. Copy that folder to back everything up.
+- Uninstalling keeps the data folder.
+
+**To build the installer yourself:**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop\build_exe.ps1
+```
+
+Inno Setup 6 must be installed first (`winget install JRSoftware.InnoSetup`).
+The installer is written to `installer\Output\`.
+
+## Put it on the internet (Render + Vercel / Cloudflare Pages)
+
+1. **Server on Render:**
+   1. Push this folder to GitHub.
+   2. In Render, choose New → Blueprint and select the repository. `render.yaml` sets everything up.
+   3. Enter `TT_SUPERADMIN_PASSWORD`, `TT_ADMIN_PASSWORD` and (after step 2) `TT_CORS_ORIGINS`.
+   4. Keep the persistent disk (a paid instance type); without it the data is lost on every restart.
+2. **Website:** build the site, pointing it at the Render address:
+
+   ```
+   python deploy/build_frontend.py --api https://<your-service>.onrender.com
+   ```
+
+   Deploy `deploy/frontend-dist` as a static site:
+   - **Vercel:** `vercel deploy deploy/frontend-dist --prod`
+   - **Cloudflare Pages:** upload the folder, with no build command.
+
+   `vercel.json`, `_redirects` and `_headers` are included.
+3. **Connect them:** on Render, set `TT_CORS_ORIGINS` to the website address, e.g. `https://pda-timetable.vercel.app`.
+
+The website signs in with a token (sent as an `Authorization` header), so it works even when the browser blocks cross-site cookies.
+
+## New in version 2.0
+
+- **College format everywhere:** the screen, the PDF and the Excel export follow the department's own printed timetable.
+  - Day blocks with sections grouped by semester (IIIA–IIIE, VA–VE, VIIA–VIID).
+  - A lunch column between periods IV and V.
+  - Labs written as `DSC C1-(L6) / CP C2-(L5)`.
+  - Electives merged across the sections that share them.
+- **PDF downloads with the college letterhead and emblem:**
+  - Master timetable on 2 pages, plus a subject-allotment page with a lab note and signature lines.
+  - Section-wise, faculty-wise and room-wise PDFs.
+- **Half days and blocked periods:** college-wide no-class periods (e.g. Saturday afternoon) and periods blocked for one section only. The generator never uses them, and the checker flags any class placed there.
+- **College-style filling:** a "fill morning periods first" preference, like the hand-made timetable.
+- **Import from PDA College data:**
+  - The department's 55 faculty and lab staff.
+  - Subjects for each semester of the 22 Series (CSE III–IV and CSD III–VIII, from the official schemes on pdacek.ac.in) and the 25 Series III semester.
+  - Schemes not published on the website are marked *verify with department*.
+- **Compare:** a scorecard and side-by-side view of any two timetables, for example the hand-made one against a generated one, using exactly the same rules.
+- **Enterprise interface:** college header strip, top menu bar, dense data tables and a footer crediting the developer.
+
+## What it does
+
+| Area | Features |
+|---|---|
+| Data | Rooms, teachers (cadre, weekly limit, unavailable and "prefer not" slots), sections (students, batches, home hall), subjects (L-T-P), classes, lab rotation groups, shared / fixed activities. Excel import and export. Data check with clear messages. |
+| Generate | Google OR-Tools CP-SAT solver. All hard rules are guaranteed. It also tries to avoid free periods, last periods, long teaching runs and "prefer not" slots. If something cannot fit, it places everything else and lists what is missing. |
+| Check | An independent checker re-checks every timetable: generated, edited or imported. It covers clashes, room size, missing rooms or teachers, breaks, daily and weekly limits, hours per subject, and lab rotation. |
+| Edit | Click any class to see the best slots to move it to (green = no new problem); a free room is picked automatically. You can also lock classes and undo. |
+| Fix after changes | Minimal-change repair against the current timetable, with a list of what changed. |
+| Output | Master grid in the college format; sheets per section, teacher and room; workload; room use; CSV for the ERP (e.g. Contineo); print with signature lines; a public read-only link for students. |
+| Safety | Logins with roles (viewer / editor / admin). Every change is saved with a revision number, so nobody silently overwrites another person's work. Audit log, JSON backup and restore. |
+
+## Run it on Windows (simplest)
+
+You need **Python 3.10 – 3.12** from python.org. Tick "Add to PATH" when installing.
+
+1. Double-click **`run.bat`**. The first time, it installs the libraries; this takes a few minutes.
+2. Open **http://localhost:8000**.
+3. Log in as `admin`. The first password is in **`data\FIRST_ADMIN_PASSWORD.txt`**.
+   Change it under your user name (top right), then delete that file.
+
+To let other computers on the college network use it, run `run.bat -Lan`. Other computers
+then open `http://<this-computer's-IP>:8000`. Allow port 8000 in Windows Firewall if asked.
+
+## Run it with Docker (server or cloud)
+
+```bash
+export TT_ADMIN_PASSWORD='choose-a-strong-password'
+docker compose up -d --build
+```
+
+Then open `http://<server>:8000`. Data is kept in the `timetable-data` Docker volume.
+
+To put it on the internet, run it behind a web server with HTTPS, such as Caddy or Nginx,
+and set `TT_SECURE_COOKIES=1`. A minimal Caddyfile:
+
+```
+timetable.example.edu {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+## Settings (environment variables)
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `TT_DATA_DIR` | Where the database and keys are kept | `./data` (`/data` in Docker) |
+| `TT_ADMIN_USER` / `TT_ADMIN_PASSWORD` | First admin, created only when there are no users yet | `admin` / random, written to `FIRST_ADMIN_PASSWORD.txt` |
+| `TT_SECRET_KEY` | Signs login cookies | random, saved in `data/.secret_key` |
+| `TT_SECURE_COOKIES` | `1` = cookies only over HTTPS | `0` |
+| `TT_SOLVER_WORKERS` | CPU threads for the solver | up to 8 |
+
+Run **one** server process (`--workers 1`), because generation jobs run inside the server
+process. One process is plenty for a department.
+
+## Backups
+
+- The whole database is the file `data/timetable.db`. Copy it while the app is stopped.
+- Or use **Excel & backup → Download backup** for each term. Restore it from the Terms page.
+
+## How to use (coordinator)
+
+1. **Terms → New term** (or *Copy as new term* from last semester). **Load PDA demo** shows a full example.
+2. **Settings:** days, periods, tea and lunch breaks, daily limits, weekly limit per cadre.
+3. **Rooms, Teachers, Sections, Subjects.** Or fill everything in Excel (*Excel & backup*) and upload it.
+4. **Classes:** one row per lecture or tutorial: section, subject, teacher, times a week.
+   *Add a section's classes from the scheme* fills these from the subjects' L-T-P.
+5. **Lab batches:** rows with the same section and group rotate. For example, 5A group A = CN lab + AIML lab.
+6. **Shared / fixed:** electives across sections, open electives, project blocks, COE, NSS.
+   Use *Fixed start* to pin a slot.
+7. **Overview:** fix every data **error**. Warnings are advice; for example, hours that don't match the scheme.
+8. **Timetables → Generate.** Open the result. Click any class to move it, lock what must not move,
+   print it, export it, and publish the student link.
+9. **When teachers change:** edit the Classes tab and save, then open the timetable and click
+   **Fix after changes**. Compare the old and new versions in *Compare*.
+
+## Development
+
+```bash
+python -m venv .venv
+.venv\Scripts\pip install -r requirements-dev.txt
+.venv\Scripts\python -m pytest -q          # 19 tests: rules, generator, repair, full API flow
+.venv\Scripts\python -m uvicorn app.main:app --reload
+```
+
+Code map:
+
+| File | What it does |
+|---|---|
+| `app/models.py` | Data model, with validation |
+| `app/expand.py` | Turns the data into schedulable units, including the lab rotation maths |
+| `app/checker.py` | Independent rule checker, data check and summaries |
+| `app/solver.py` | CP-SAT generator, minimal-change repair and hall assignment |
+| `app/excel_io.py` | Excel import and export |
+| `app/main.py` | Web API |
+| `app/store.py` | SQLite storage |
+| `app/auth.py` | Logins |
+| `static/` | Web screens in plain HTML/JS, with no build step |
+
+**About the demo data:** it was typed by eye from phone photos of the department's printed
+odd-semester 2026-27 timetable and allotment sheets. Verify it on paper before showing
+results to anyone.

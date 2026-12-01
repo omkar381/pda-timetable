@@ -1,0 +1,14 @@
+.venv/
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.spec.bak
+installer/Output/
+deploy/frontend-dist/
+build_log.txt
+.claude/
+out/
+.vercel/

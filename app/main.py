@@ -1,0 +1,1210 @@
+"""Web server: JSON API + static single-page app."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ValidationError
+from starlette.middleware.sessions import SessionMiddleware
+
+from . import auth, jobs, store
+from .checker import (
+    Flat,
+    check_data,
+    check_flats,
+    counts,
+    entries_to_flats,
+    raw_to_flats,
+    summarize,
+)
+from .catalog import catalog_json
+from .checker import scorecard
+from .demo import demo_data, demo_raw_rows
+from .layout import allotment_boxes, college_matrix
+from .pdf import entity_pdf, master_pdf
+from .excel_io import (
+    ImportErrors,
+    export_csv,
+    export_data,
+    export_timetable,
+    import_data,
+    import_raw,
+    raw_template,
+)
+from .expand import TimeGrid, build_units
+from .models import Entry, RawRow, TermData
+from .solver import solve
+
+VERSION = "2.1.0"
+STATIC = Path(__file__).resolve().parent.parent / "static"
+MAX_UPLOAD = 5 * 1024 * 1024
+
+store.init()
+_msg = auth.ensure_accounts()
+if _msg:
+    print(_msg, flush=True)
+
+app = FastAPI(title="Timetable Management System", version=VERSION, docs_url=None, redoc_url=None)
+login_throttle = auth.Throttle()
+OFFLINE = os.environ.get("TT_OFFLINE", "0") == "1"
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    # CSRF defence: state-changing API calls must carry our custom header,
+    # which a cross-site HTML form cannot set.
+    if request.url.path.startswith("/api/") and request.method not in ("GET", "HEAD", "OPTIONS"):
+        if request.headers.get("x-tt") != "1":
+            return JSONResponse({"detail": "Missing request header."}, status_code=400)
+    resp = await call_next(request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+    )
+    if request.url.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    elif request.url.path.startswith("/static/") or request.url.path == "/":
+        resp.headers["Cache-Control"] = "no-cache"  # always re-check, so updates show at once
+    return resp
+
+
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=auth.secret_key(),
+    session_cookie="tt_session",
+    max_age=12 * 3600,
+    same_site="lax",
+    https_only=os.environ.get("TT_SECURE_COOKIES", "0") == "1",
+)
+
+# Internet deployment with the website on another host (Vercel / Cloudflare Pages):
+# list its address in TT_CORS_ORIGINS, e.g. "https://pda-timetable.vercel.app".
+_origins = [o.strip().rstrip("/") for o in os.environ.get("TT_CORS_ORIGINS", "").split(",") if o.strip()]
+if _origins:
+    from fastapi.middleware.cors import CORSMiddleware
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
+        max_age=3600,
+    )
+
+
+@app.exception_handler(store.Conflict)
+async def _conflict(_: Request, exc: store.Conflict):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.exception_handler(ImportErrors)
+async def _import_err(_: Request, exc: ImportErrors):
+    return JSONResponse({"detail": "The file has problems.", "errors": exc.errors[:200]}, status_code=422)
+
+
+# ------------------------------------------------------------------- auth
+
+
+def current_user(request: Request) -> dict:
+    user = None
+    authz = request.headers.get("authorization", "")
+    if authz.lower().startswith("bearer "):
+        user = auth.user_from_token(authz[7:].strip())
+    if user is None:
+        uid = request.session.get("uid")
+        user = store.get_user_by_id(uid) if uid else None
+    if not user:
+        raise HTTPException(401, "Please log in.")
+    return user
+
+
+def need(role: str):
+    def dep(user: dict = Depends(current_user)) -> dict:
+        if auth.RANK.get(user["role"], -1) < auth.RANK[role]:
+            raise HTTPException(403, "You do not have permission for this.")
+        return user
+
+    return dep
+
+
+class LoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=60)
+    password: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/login")
+def login(body: LoginIn, request: Request):
+    key = f"{request.client.host if request.client else '?'}|{body.username.lower()}"
+    if login_throttle.blocked(key):
+        raise HTTPException(429, "Too many failed attempts. Wait 10 minutes.")
+    user = store.get_user(body.username.strip())
+    if not user or not auth.verify_password(body.password, user["pw_hash"]):
+        login_throttle.fail(key)
+        time.sleep(0.5)
+        raise HTTPException(401, "Wrong username or password.")
+    login_throttle.ok(key)
+    request.session.clear()
+    request.session["uid"] = user["id"]
+    store.audit(user["username"], "login")
+    return {"username": user["username"], "role": user["role"], "token": auth.make_token(user)}
+
+
+@app.post("/api/logout")
+def logout(request: Request):
+    request.session.clear()
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def me(user: dict = Depends(current_user)):
+    return {"username": user["username"], "role": user["role"], "version": VERSION, "offline": OFFLINE,
+            "data_dir": str(store.DATA_DIR) if OFFLINE else None}
+
+
+class PasswordIn(BaseModel):
+    old: str
+    new: str
+
+
+@app.post("/api/me/password")
+def change_password(body: PasswordIn, user: dict = Depends(current_user)):
+    if not auth.verify_password(body.old, user["pw_hash"]):
+        raise HTTPException(400, "Current password is wrong.")
+    try:
+        auth.check_password_rules(body.new)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    store.set_password(user["id"], auth.hash_password(body.new))
+    store.audit(user["username"], "password_changed")
+    fresh = store.get_user_by_id(user["id"])
+    return {"ok": True, "token": auth.make_token(fresh)}
+
+
+class UserIn(BaseModel):
+    username: str = Field(min_length=2, max_length=60, pattern=r"^[A-Za-z0-9_.@-]+$")
+    password: str
+    role: str = "editor"
+
+
+@app.get("/api/users")
+def users(user: dict = Depends(need("admin"))):
+    out = []
+    for u in store.list_users():
+        u["can_manage"] = u["id"] != user["id"] and auth.can_manage(user, u["role"])
+        out.append(u)
+    return out
+
+
+@app.post("/api/users")
+def add_user(body: UserIn, user: dict = Depends(need("admin"))):
+    if body.role not in auth.ROLES:
+        raise HTTPException(400, "Unknown role.")
+    if not auth.can_manage(user, body.role):
+        raise HTTPException(403, "Only the super admin can create an account with this role.")
+    try:
+        auth.check_password_rules(body.password)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if store.get_user(body.username):
+        raise HTTPException(400, "That username exists.")
+    uid = store.create_user(body.username, auth.hash_password(body.password), body.role)
+    store.audit(user["username"], "user_added", {"username": body.username, "role": body.role})
+    return {"id": uid}
+
+
+class UserPatch(BaseModel):
+    password: Optional[str] = None
+    role: Optional[str] = None
+    username: Optional[str] = Field(None, min_length=2, max_length=60, pattern=r"^[A-Za-z0-9_.@-]+$")
+
+
+@app.patch("/api/users/{uid}")
+def patch_user(uid: int, body: UserPatch, user: dict = Depends(need("admin"))):
+    target = store.get_user_by_id(uid)
+    if not target:
+        raise HTTPException(404, "No such user.")
+    if target["id"] != user["id"] and not auth.can_manage(user, target["role"]):
+        raise HTTPException(403, "Only the super admin can change this account.")
+    if body.role and body.role != target["role"]:
+        if body.role not in auth.ROLES:
+            raise HTTPException(400, "Unknown role.")
+        if not auth.can_manage(user, body.role) or target["id"] == user["id"]:
+            raise HTTPException(403, "You cannot give this role.")
+        if target["role"] == "superadmin" and store.role_count("superadmin") <= 1:
+            raise HTTPException(400, "There must be at least one super admin.")
+        store.set_role(uid, body.role)
+    if body.username and body.username.lower() != target["username"].lower():
+        if store.get_user(body.username):
+            raise HTTPException(400, "That username exists.")
+        store.set_username(uid, body.username)
+    if body.password:
+        try:
+            auth.check_password_rules(body.password)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        store.set_password(uid, auth.hash_password(body.password))
+    store.audit(user["username"], "user_changed", {"user": target["username"], "new_username": body.username, "role": body.role, "password": bool(body.password)})
+    return {"ok": True}
+
+
+@app.delete("/api/users/{uid}")
+def del_user(uid: int, user: dict = Depends(need("admin"))):
+    target = store.get_user_by_id(uid)
+    if not target:
+        raise HTTPException(404, "No such user.")
+    if target["id"] == user["id"]:
+        raise HTTPException(400, "You cannot delete yourself.")
+    if not auth.can_manage(user, target["role"]):
+        raise HTTPException(403, "Only the super admin can delete this account.")
+    if target["role"] == "superadmin" and store.role_count("superadmin") <= 1:
+        raise HTTPException(400, "There must be at least one super admin.")
+    store.delete_user(uid)
+    store.audit(user["username"], "user_deleted", {"username": target["username"]})
+    return {"ok": True}
+
+
+@app.get("/api/audit")
+def audit_log(_: dict = Depends(need("admin"))):
+    return store.recent_audit()
+
+
+# ------------------------------------------------------------------ terms
+
+
+def load_term(tid: int) -> tuple[dict, TermData]:
+    t = store.get_term(tid)
+    if not t:
+        raise HTTPException(404, "Term not found.")
+    try:
+        data = TermData.model_validate(t["data"])
+    except ValidationError as e:
+        raise HTTPException(500, f"Stored data is damaged: {e.errors()[:3]}")
+    return t, data
+
+
+def issues_json(issues) -> list[dict]:
+    order = {"error": 0, "warning": 1, "info": 2}
+    return [i.to_dict() for i in sorted(issues, key=lambda i: order.get(i.severity, 3))]
+
+
+@app.get("/api/terms")
+def terms(_: dict = Depends(current_user)):
+    return {"terms": store.list_terms(), "version": VERSION}
+
+
+class TermIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    copy_from: Optional[int] = None
+
+
+@app.post("/api/terms")
+def create_term(body: TermIn, user: dict = Depends(need("editor"))):
+    data = TermData()
+    if body.copy_from:
+        _, data = load_term(body.copy_from)
+    tid = store.create_term(body.name.strip(), data.model_dump())
+    store.audit(user["username"], "term_created", {"id": tid, "name": body.name})
+    return {"id": tid}
+
+
+@app.post("/api/terms/demo")
+def create_demo(user: dict = Depends(need("editor"))):
+    data = demo_data()
+    tid = store.create_term("DEMO - PDA CSE & CSD odd sem 2026-27", data.model_dump())
+    rows = demo_raw_rows(data)
+    store.create_timetable(
+        tid, "Hand-made FINAL (from photos)", "imported", [], [r.model_dump() for r in rows],
+        {"source": "demo", "note": "Typed by eye from phone photos of the printed final timetable. Verify on paper."},
+        status="final",
+    )
+    store.audit(user["username"], "demo_created", {"id": tid})
+    return {"id": tid}
+
+
+@app.get("/api/terms/{tid}")
+def get_term(tid: int, _: dict = Depends(current_user)):
+    t, data = load_term(tid)
+    return {"id": t["id"], "name": t["name"], "revision": t["revision"], "data": data.model_dump(), "job": jobs.active_for_term(tid)}
+
+
+class TermDataIn(BaseModel):
+    revision: int
+    data: dict
+
+
+@app.put("/api/terms/{tid}/data")
+def save_term(tid: int, body: TermDataIn, user: dict = Depends(need("editor"))):
+    t, _ = load_term(tid)
+    try:
+        data = TermData.model_validate(body.data)
+    except ValidationError as e:
+        errs = [f"{'.'.join(str(x) for x in er['loc'])}: {er['msg']}" for er in e.errors()[:50]]
+        return JSONResponse({"detail": "Some values are not valid.", "errors": errs}, status_code=422)
+    rev = store.save_term_data(tid, data.model_dump(), body.revision)
+    store.audit(user["username"], "data_saved", {"term": tid})
+    issues = check_data(data)
+    return {"revision": rev, "issues": issues_json(issues), "counts": counts(issues)}
+
+
+class RenameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/terms/{tid}/rename")
+def rename_term(tid: int, body: RenameIn, user: dict = Depends(need("editor"))):
+    load_term(tid)
+    store.rename_term(tid, body.name.strip())
+    store.audit(user["username"], "term_renamed", {"term": tid, "name": body.name})
+    return {"ok": True}
+
+
+@app.delete("/api/terms/{tid}")
+def delete_term(tid: int, user: dict = Depends(need("admin"))):
+    t, _ = load_term(tid)
+    store.delete_term(tid)
+    store.audit(user["username"], "term_deleted", {"term": tid, "name": t["name"]})
+    return {"ok": True}
+
+
+@app.get("/api/catalog")
+def catalog(_: dict = Depends(current_user)):
+    return catalog_json()
+
+
+class CatalogIn(BaseModel):
+    revision: int
+    schemes: list[str] = Field(default_factory=list)
+    faculty: bool = False
+
+
+@app.post("/api/terms/{tid}/import-catalog")
+def import_catalog(tid: int, body: CatalogIn, user: dict = Depends(need("editor"))):
+    import re as _re
+
+    from .models import Subject, Teacher
+
+    _, data = load_term(tid)
+    cat = catalog_json()
+    added_s = skipped_s = added_t = updated_t = 0
+    codes = {s.code.strip().lower() for s in data.subjects}
+    for sch in cat["schemes"]:
+        if sch["id"] not in body.schemes:
+            continue
+        for s in sch["subjects"]:
+            if s["code"].lower() in codes:
+                skipped_s += 1
+                continue
+            data.subjects.append(Subject(code=s["code"], name=s["name"], short=s["short"], L=s["L"], T=s["T"], P=s["P"]))
+            codes.add(s["code"].lower())
+            added_s += 1
+    if body.faculty:
+        def norm(x: str) -> str:
+            x = _re.sub(r"^(dr|prof|mr|mrs|ms|miss|smt|sri|shri)\.?\s+", "", x.strip(), flags=_re.I)
+            return _re.sub(r"[^a-z]", "", x.lower())
+
+        by_key = {}
+        for t in data.teachers:
+            by_key[norm(t.name)] = t
+            if t.short:
+                by_key.setdefault(norm(t.short), t)
+        for f in cat["faculty"]:
+            t = by_key.get(norm(f["name"])) or by_key.get(norm(f["short"]))
+            if t:
+                changed = False
+                for k in ("designation", "department"):
+                    if not getattr(t, k) and f[k]:
+                        setattr(t, k, f[k])
+                        changed = True
+                if not t.short:
+                    t.short = f["short"]
+                    changed = True
+                updated_t += changed
+                continue
+            nt = Teacher(name=f["name"], short=f["short"], cadre=f["cadre"], designation=f["designation"], department=f["department"])
+            data.teachers.append(nt)
+            by_key[norm(nt.name)] = nt
+            added_t += 1
+        if "Lab staff" not in data.settings.cadre_max_hours:
+            data.settings.cadre_max_hours["Lab staff"] = 30
+    data = TermData.model_validate(data.model_dump())
+    rev = store.save_term_data(tid, data.model_dump(), body.revision)
+    store.audit(user["username"], "catalog_imported", {"term": tid, "schemes": body.schemes, "faculty": body.faculty})
+    return {"revision": rev, "subjects_added": added_s, "subjects_skipped": skipped_s, "teachers_added": added_t, "teachers_updated": updated_t}
+
+
+@app.get("/api/terms/{tid}/check")
+def term_check(tid: int, _: dict = Depends(current_user)):
+    _, data = load_term(tid)
+    issues = check_data(data)
+    from .expand import teacher_loads
+
+    loads = teacher_loads(data)
+    return {
+        "issues": issues_json(issues),
+        "counts": counts(issues),
+        "loads": [{"id": t.id, "name": t.name, **loads[t.id]} for t in data.teachers],
+    }
+
+
+def _xlsx(content: bytes, name: str) -> Response:
+    return Response(
+        content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+def _safe_name(s: str) -> str:
+    import re
+
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", s)[:60] or "file"
+
+
+@app.get("/api/terms/{tid}/data.xlsx")
+def term_xlsx(tid: int, _: dict = Depends(current_user)):
+    t, data = load_term(tid)
+    return _xlsx(export_data(data), f"{_safe_name(t['name'])}_data.xlsx")
+
+
+async def _read_upload(file: UploadFile) -> bytes:
+    content = await file.read(MAX_UPLOAD + 1)
+    if len(content) > MAX_UPLOAD:
+        raise HTTPException(413, "File is larger than 5 MB.")
+    if not content:
+        raise HTTPException(400, "The file is empty.")
+    return content
+
+
+@app.post("/api/terms/{tid}/import")
+async def term_import(tid: int, revision: int, file: UploadFile = File(...), user: dict = Depends(need("editor"))):
+    t, data = load_term(tid)
+    content = await _read_upload(file)
+    new = import_data(data, content)
+    rev = store.save_term_data(tid, new.model_dump(), revision)
+    store.audit(user["username"], "data_imported", {"term": tid, "file": file.filename})
+    issues = check_data(new)
+    return {"revision": rev, "issues": issues_json(issues), "counts": counts(issues)}
+
+
+@app.get("/api/terms/{tid}/handmade-template.xlsx")
+def raw_tpl(tid: int, _: dict = Depends(current_user)):
+    _, data = load_term(tid)
+    return _xlsx(raw_template(data), "timetable_to_check.xlsx")
+
+
+@app.post("/api/terms/{tid}/check-handmade")
+async def check_handmade(tid: int, file: UploadFile = File(...), user: dict = Depends(need("editor"))):
+    _, data = load_term(tid)
+    content = await _read_upload(file)
+    rows = import_raw(data, content)
+    name = f"Imported: {file.filename or 'timetable'}"[:100]
+    ttid = store.create_timetable(tid, name, "imported", [], [r.model_dump() for r in rows], {"source": "upload"})
+    store.audit(user["username"], "handmade_imported", {"term": tid, "timetable": ttid})
+    return {"id": ttid}
+
+
+@app.get("/api/terms/{tid}/backup.json")
+def backup(tid: int, _: dict = Depends(current_user)):
+    t, data = load_term(tid)
+    tts = []
+    for x in store.list_timetables(tid):
+        full = store.get_timetable(x["id"])
+        tts.append({k: full[k] for k in ("name", "status", "kind", "entries", "raw", "meta")})
+    body = {"format": "dept-timetable-backup", "version": 1, "name": t["name"], "data": data.model_dump(), "timetables": tts}
+    return Response(json.dumps(body, indent=1), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{_safe_name(t["name"])}_backup.json"'})
+
+
+@app.post("/api/terms/restore")
+async def restore(file: UploadFile = File(...), user: dict = Depends(need("editor"))):
+    content = await _read_upload(file)
+    try:
+        body = json.loads(content)
+        if body.get("format") != "dept-timetable-backup":
+            raise ValueError("not a backup file from this app")
+        data = TermData.model_validate(body["data"])
+        tts = []
+        for x in body.get("timetables", []):
+            entries = [Entry.model_validate(e).model_dump() for e in x.get("entries", [])]
+            raw = [RawRow.model_validate(r).model_dump() for r in x.get("raw", [])]
+            kind = x.get("kind") if x.get("kind") in ("generated", "imported") else "generated"
+            status = x.get("status") if x.get("status") in ("draft", "tentative", "final") else "draft"
+            tts.append((str(x.get("name", "Timetable"))[:100], kind, entries, raw, x.get("meta") or {}, status))
+    except (ValueError, KeyError, TypeError, ValidationError) as e:
+        raise HTTPException(400, f"Cannot restore this file: {e}")
+    tid = store.create_term(f"{body.get('name', 'Restored')} (restored)"[:100], data.model_dump())
+    for name, kind, entries, raw, meta, status in tts:
+        store.create_timetable(tid, name, kind, entries, raw, meta, status)
+    store.audit(user["username"], "term_restored", {"term": tid})
+    return {"id": tid}
+
+
+# -------------------------------------------------------------- timetables
+
+
+def load_tt(ttid: int) -> dict:
+    tt = store.get_timetable(ttid)
+    if not tt:
+        raise HTTPException(404, "Timetable not found.")
+    return tt
+
+
+def tt_flats(data: TermData, tt: dict):
+    if tt["kind"] == "imported":
+        rows = [RawRow.model_validate(r) for r in tt["raw"]]
+        flats, issues = raw_to_flats(data, rows)
+        return flats, issues, None
+    entries = [Entry.model_validate(e) for e in tt["entries"]]
+    flats, issues = entries_to_flats(data, entries)
+    return flats, issues, entries
+
+
+def flat_dict(f: Flat) -> dict:
+    return {
+        "id": f.id, "entry": f.entry, "row": f.row, "day": f.day, "period": f.period, "duration": f.duration,
+        "sections": f.sections, "batch": f.batch, "teachers": f.teachers, "rooms": f.rooms, "subject": f.subject,
+        "label": f.label, "unit": f.unit, "src": f.src, "locked": f.locked,
+    }
+
+
+def full_check(data: TermData, tt: dict):
+    flats, issues, entries = tt_flats(data, tt)
+    issues = issues + check_flats(data, flats, entries=entries, hours=True)
+    if entries is not None:
+        # for generated timetables, hours problems repeat not_placed; keep the clearer one
+        if any(i.code in ("not_placed", "extra") for i in issues):
+            issues = [i for i in issues if i.code != "hours"]
+    return flats, issues, entries
+
+
+@app.get("/api/terms/{tid}/timetables")
+def list_tts(tid: int, _: dict = Depends(current_user)):
+    load_term(tid)
+    return {"timetables": store.list_timetables(tid), "job": jobs.active_for_term(tid)}
+
+
+@app.get("/api/timetables/{ttid}")
+def get_tt(ttid: int, _: dict = Depends(current_user)):
+    tt = load_tt(ttid)
+    term, data = load_term(tt["term_id"])
+    flats, issues, entries = full_check(data, tt)
+    units_info = {}
+    if entries is not None:
+        rooms = {r.id: r for r in data.rooms}
+        for u in build_units(data):
+            units_info[u.key] = {
+                "label": u.label,
+                "duration": u.duration,
+                "count": u.count,
+                "sections": u.sections,
+                "reqs": [
+                    {
+                        "label": r.label,
+                        "active": r.active,
+                        "pool": r.pool,
+                        "options": [x.id for x in (
+                            [h for h in data.rooms if h.type == "lecture"] if r.pool else
+                            [rooms[c] for c in r.candidates if c in rooms] if r.candidates else
+                            [h for h in data.rooms if h.type == "lab"]
+                        ) if x.capacity >= r.need or (x.shareable and x.type == "lab")],
+                    }
+                    for r in u.reqs
+                ],
+            }
+    bad = {fid for i in issues if i.severity == "error" for fid in i.flats}
+    warn = {fid for i in issues if i.severity == "warning" for fid in i.flats}
+    return {
+        "college": college_matrix(data, flats, bad, warn),
+        "allotment": allotment_boxes(data),
+        "scorecard": scorecard(data, flats, issues),
+        "timetable": {k: tt[k] for k in ("id", "term_id", "name", "status", "kind", "published", "public_token", "revision", "created_at", "updated_at")}
+        | {"meta": {k: v for k, v in tt["meta"].items() if k != "undo"}, "undo": len(tt["meta"].get("undo", []))},
+        "term": {"id": term["id"], "name": term["name"], "revision": term["revision"]},
+        "data": data.model_dump(),
+        "entries": [e.model_dump() for e in entries] if entries is not None else None,
+        "flats": [flat_dict(f) for f in flats],
+        "issues": issues_json(issues),
+        "counts": counts(issues),
+        "summary": summarize(data, flats),
+        "units": units_info,
+    }
+
+
+class GenerateIn(BaseModel):
+    name: str = Field("Generated timetable", max_length=100)
+    time_limit: int = Field(60, ge=5, le=1800)
+    seed: int = Field(0, ge=0, le=1_000_000)
+    keep_locked_from: Optional[int] = None
+
+
+def _store_result(term_id: int, name: str, res, meta_extra: dict) -> dict:
+    out = {"status": res.status, "seconds": res.seconds, "messages": res.messages, "unplaced": res.unplaced, "moved": res.moved}
+    if res.entries and res.status in ("optimal", "feasible", "partial"):
+        meta = {"solver": out, **meta_extra}
+        ttid = store.create_timetable(term_id, name, "generated", [e.model_dump() for e in res.entries], [], meta)
+        out["timetable_id"] = ttid
+    return out
+
+
+@app.post("/api/terms/{tid}/generate")
+def generate(tid: int, body: GenerateIn, user: dict = Depends(need("editor"))):
+    _, data = load_term(tid)
+    data_issues = [i for i in check_data(data) if i.severity == "error"]
+    if data_issues:
+        return JSONResponse({"detail": "Fix the data errors first.", "errors": [i.message for i in data_issues[:50]]}, status_code=422)
+    locked = []
+    if body.keep_locked_from:
+        src = load_tt(body.keep_locked_from)
+        if src["term_id"] != tid or src["kind"] != "generated":
+            raise HTTPException(400, "Locks must come from a generated timetable of this term.")
+        locked = [Entry.model_validate(e) for e in src["entries"] if e.get("locked")]
+
+    def work(progress, stop):
+        res = solve(data, time_limit=body.time_limit, locked=locked, progress=progress, stop_event=stop, seed=body.seed)
+        return _store_result(tid, body.name or "Generated timetable", res, {"source": "generate", "by": user["username"]})
+
+    try:
+        jid = jobs.submit("generate", tid, work, user["username"])
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    store.audit(user["username"], "generate_started", {"term": tid})
+    return {"job": jid}
+
+
+class RepairIn(BaseModel):
+    time_limit: int = Field(60, ge=5, le=1800)
+    name: Optional[str] = None
+
+
+@app.post("/api/timetables/{ttid}/repair")
+def repair(ttid: int, body: RepairIn, user: dict = Depends(need("editor"))):
+    tt = load_tt(ttid)
+    if tt["kind"] != "generated":
+        raise HTTPException(400, "Only generated timetables can be repaired. Generate a new one instead.")
+    tid = tt["term_id"]
+    _, data = load_term(tid)
+    data_issues = [i for i in check_data(data) if i.severity == "error"]
+    if data_issues:
+        return JSONResponse({"detail": "Fix the data errors first.", "errors": [i.message for i in data_issues[:50]]}, status_code=422)
+    keys = {u.key for u in build_units(data)}
+    entries = [Entry.model_validate(e) for e in tt["entries"]]
+    ref = [e for e in entries if e.key in keys]
+    locked = [e for e in ref if e.locked]
+    name = body.name or f"{tt['name']} (fixed)"
+
+    def work(progress, stop):
+        res = solve(data, time_limit=body.time_limit, reference=ref, locked=locked, progress=progress, stop_event=stop)
+        out = _store_result(tid, name[:100], res, {"source": "repair", "parent": ttid, "by": user["username"]})
+        if out.get("timetable_id"):
+            out["diff"] = diff_entries(data, entries, res.entries)
+        return out
+
+    try:
+        jid = jobs.submit("repair", tid, work, user["username"])
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    store.audit(user["username"], "repair_started", {"timetable": ttid})
+    return {"job": jid}
+
+
+@app.get("/api/jobs/{jid}")
+def job(jid: str, _: dict = Depends(current_user)):
+    j = jobs.get(jid)
+    if not j:
+        raise HTTPException(404, "Job not found (the server may have restarted).")
+    return j
+
+
+@app.post("/api/jobs/{jid}/cancel")
+def job_cancel(jid: str, _: dict = Depends(need("editor"))):
+    return {"cancelled": jobs.cancel(jid)}
+
+
+class TTPatch(BaseModel):
+    revision: int
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    status: Optional[str] = None
+
+
+@app.patch("/api/timetables/{ttid}")
+def patch_tt(ttid: int, body: TTPatch, user: dict = Depends(need("editor"))):
+    tt = load_tt(ttid)
+    fields: dict[str, Any] = {}
+    if body.name:
+        fields["name"] = body.name.strip()
+    if body.status:
+        if body.status not in ("draft", "tentative", "final"):
+            raise HTTPException(400, "Status must be draft, tentative or final.")
+        if (body.status == "final" or tt["status"] == "final") and auth.RANK.get(user["role"], 0) < auth.RANK["admin"]:
+            raise HTTPException(403, "Only the HOD (admin) can approve a timetable as Final or withdraw the approval.")
+        fields["status"] = body.status
+        meta = {k: v for k, v in tt["meta"].items()}
+        if body.status == "final":
+            meta["approved_by"], meta["approved_at"] = user["username"], time.time()
+        else:
+            meta.pop("approved_by", None)
+            meta.pop("approved_at", None)
+        fields["meta"] = meta
+    rev = store.update_timetable(ttid, body.revision, **fields)
+    store.audit(user["username"], "timetable_changed", {"timetable": ttid, **fields})
+    return {"revision": rev}
+
+
+@app.delete("/api/timetables/{ttid}")
+def del_tt(ttid: int, user: dict = Depends(need("editor"))):
+    tt = load_tt(ttid)
+    store.delete_timetable(ttid)
+    store.audit(user["username"], "timetable_deleted", {"timetable": ttid, "name": tt["name"]})
+    return {"ok": True}
+
+
+class CopyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/timetables/{ttid}/copy")
+def copy_tt(ttid: int, body: CopyIn, user: dict = Depends(need("editor"))):
+    tt = load_tt(ttid)
+    meta = {k: v for k, v in tt["meta"].items() if k != "undo"} | {"copied_from": ttid}
+    new = store.create_timetable(tt["term_id"], body.name, tt["kind"], tt["entries"], tt["raw"], meta)
+    store.audit(user["username"], "timetable_copied", {"from": ttid, "to": new})
+    return {"id": new}
+
+
+# ---- editing entries
+
+
+def _occupancy(data: TermData, flats: list[Flat], skip_entry: int):
+    rooms_busy = defaultdict(set)
+    for f in flats:
+        if f.entry == skip_entry:
+            continue
+        for r in f.rooms:
+            if r:
+                for q in f.periods():
+                    rooms_busy[(f.day, q)].add(r)
+    return rooms_busy
+
+
+def _auto_rooms(data: TermData, unit_info, entry: Entry, day: int, period: int, busy) -> list[Optional[str]]:
+    """Keep each room if it is free at the new time, else take the first free option."""
+    rooms = list(entry.rooms)
+    while len(rooms) < len(unit_info.reqs):
+        rooms.append(None)
+    taken: set[str] = set()
+    room_by_id = {r.id: r for r in data.rooms}
+    for i, req in enumerate(unit_info.reqs):
+        if not req.active:
+            rooms[i] = None
+            continue
+        if req.pool:
+            opts = [h.id for h in data.rooms if h.type == "lecture" and h.capacity >= req.need]
+        elif req.candidates:
+            opts = [c for c in req.candidates if c in room_by_id and room_by_id[c].capacity >= req.need]
+        else:
+            opts = [h.id for h in data.rooms if h.type == "lab" and h.capacity >= req.need]
+        # rooms shared across sessions (same lab item / allotment) must stay the same for labs
+        def free(r):
+            return r not in taken and all(r not in busy[(day, q)] for q in range(period, period + unit_info.duration))
+
+        cur = rooms[i]
+        if cur and cur in opts and free(cur):
+            taken.add(cur)
+            continue
+        choice = next((r for r in opts if free(r)), cur)
+        rooms[i] = choice
+        if choice:
+            taken.add(choice)
+    return rooms
+
+
+def _error_keys(issues) -> Counter:
+    return Counter((i.code, i.message) for i in issues if i.severity == "error")
+
+
+@app.get("/api/timetables/{ttid}/entries/{idx}/options")
+def move_options(ttid: int, idx: int, _: dict = Depends(current_user)):
+    tt = load_tt(ttid)
+    if tt["kind"] != "generated":
+        raise HTTPException(400, "Imported timetables cannot be edited here.")
+    _, data = load_term(tt["term_id"])
+    entries = [Entry.model_validate(e) for e in tt["entries"]]
+    if not 0 <= idx < len(entries):
+        raise HTTPException(404, "No such class.")
+    units = build_units(data)
+    umap = {u.key: u for u in units}
+    u = umap.get(entries[idx].key)
+    if not u:
+        raise HTTPException(400, "This class no longer exists in the data.")
+    flats, _ = entries_to_flats(data, entries, units)
+    base = _error_keys(check_flats(data, flats, entries=entries, units=units, hours=False))
+    busy = _occupancy(data, flats, idx)
+    grid = TimeGrid(data)
+    out = []
+    for d in range(grid.D):
+        for p in grid.starts(u.duration):
+            if d == entries[idx].day and p == entries[idx].period:
+                continue
+            e2 = entries[idx].model_copy(update={"day": d, "period": p})
+            e2 = e2.model_copy(update={"rooms": _auto_rooms(data, u, e2, d, p, busy)})
+            trial = list(entries)
+            trial[idx] = e2
+            fl, _ = entries_to_flats(data, trial, units)
+            now = _error_keys(check_flats(data, fl, entries=trial, units=units, hours=False))
+            new = now - base
+            fixed = base - now
+            out.append({"day": d, "period": p, "rooms": e2.rooms, "new_errors": sum(new.values()), "fixed_errors": sum(fixed.values()),
+                        "problems": [m for (_, m) in list(new)[:3]]})
+    out.sort(key=lambda x: (x["new_errors"], -x["fixed_errors"], x["day"], x["period"]))
+    return {"options": out}
+
+
+class EntryPatch(BaseModel):
+    revision: int
+    day: Optional[int] = None
+    period: Optional[int] = None
+    rooms: Optional[list[Optional[str]]] = None
+    locked: Optional[bool] = None
+    auto_room: bool = True
+
+
+def _editable(tt: dict) -> None:
+    if tt["kind"] != "generated":
+        raise HTTPException(400, "Imported timetables cannot be edited here.")
+    if tt["status"] == "final":
+        raise HTTPException(409, "This timetable is approved as Final. Set its status back to Tentative (HOD) before editing.")
+
+
+def _push_undo(tt: dict) -> dict:
+    meta = dict(tt["meta"])
+    undo = list(meta.get("undo", []))
+    undo.append(tt["entries"])
+    meta["undo"] = undo[-15:]
+    return meta
+
+
+@app.patch("/api/timetables/{ttid}/entries/{idx}")
+def patch_entry(ttid: int, idx: int, body: EntryPatch, user: dict = Depends(need("editor"))):
+    tt = load_tt(ttid)
+    _editable(tt)
+    _, data = load_term(tt["term_id"])
+    entries = [Entry.model_validate(e) for e in tt["entries"]]
+    if not 0 <= idx < len(entries):
+        raise HTTPException(404, "No such class.")
+    e = entries[idx]
+    grid = TimeGrid(data)
+    units = build_units(data)
+    u = next((x for x in units if x.key == e.key), None)
+    upd: dict[str, Any] = {}
+    if body.day is not None or body.period is not None:
+        d = e.day if body.day is None else body.day
+        p = e.period if body.period is None else body.period
+        dur = u.duration if u else 1
+        if not (0 <= d < grid.D) or not grid.valid_start(p, dur):
+            raise HTTPException(400, "That slot is not a valid start for this class.")
+        upd["day"], upd["period"] = d, p
+    if body.rooms is not None:
+        known = {r.id for r in data.rooms}
+        if any(r and r not in known for r in body.rooms):
+            raise HTTPException(400, "Unknown room.")
+        upd["rooms"] = body.rooms
+    if body.locked is not None:
+        upd["locked"] = body.locked
+    new_e = e.model_copy(update=upd)
+    if u and body.rooms is None and ("day" in upd) and body.auto_room:
+        flats, _ = entries_to_flats(data, entries, units)
+        busy = _occupancy(data, flats, idx)
+        new_e = new_e.model_copy(update={"rooms": _auto_rooms(data, u, new_e, new_e.day, new_e.period, busy)})
+    entries[idx] = new_e
+    meta = _push_undo(tt)
+    rev = store.update_timetable(ttid, body.revision, entries=[x.model_dump() for x in entries], meta=meta)
+    store.audit(user["username"], "entry_changed", {"timetable": ttid, "entry": idx, **{k: v for k, v in upd.items()}})
+    return {"revision": rev}
+
+
+@app.delete("/api/timetables/{ttid}/entries/{idx}")
+def delete_entry(ttid: int, idx: int, revision: int, user: dict = Depends(need("editor"))):
+    tt = load_tt(ttid)
+    _editable(tt)
+    entries = list(tt["entries"])
+    if not 0 <= idx < len(entries):
+        raise HTTPException(404, "No such class.")
+    entries.pop(idx)
+    rev = store.update_timetable(ttid, revision, entries=entries, meta=_push_undo(tt))
+    store.audit(user["username"], "entry_deleted", {"timetable": ttid, "entry": idx})
+    return {"revision": rev}
+
+
+class LockAllIn(BaseModel):
+    revision: int
+    locked: bool
+
+
+@app.post("/api/timetables/{ttid}/lock-all")
+def lock_all(ttid: int, body: LockAllIn, user: dict = Depends(need("editor"))):
+    tt = load_tt(ttid)
+    _editable(tt)
+    entries = [dict(e, locked=body.locked) for e in tt["entries"]]
+    rev = store.update_timetable(ttid, body.revision, entries=entries, meta=_push_undo(tt))
+    store.audit(user["username"], "lock_all", {"timetable": ttid, "locked": body.locked})
+    return {"revision": rev}
+
+
+class RevIn(BaseModel):
+    revision: int
+
+
+@app.post("/api/timetables/{ttid}/undo")
+def undo(ttid: int, body: RevIn, user: dict = Depends(need("editor"))):
+    tt = load_tt(ttid)
+    _editable(tt)
+    meta = dict(tt["meta"])
+    stack = list(meta.get("undo", []))
+    if not stack:
+        raise HTTPException(400, "Nothing to undo.")
+    prev = stack.pop()
+    meta["undo"] = stack
+    rev = store.update_timetable(ttid, body.revision, entries=prev, meta=meta)
+    store.audit(user["username"], "undo", {"timetable": ttid})
+    return {"revision": rev}
+
+
+# ---- diff
+
+
+def diff_entries(data: TermData, old: list[Entry], new: list[Entry]) -> dict:
+    grid = TimeGrid(data)
+    umap = {u.key: u for u in build_units(data)}
+    nm_sec = {s.id: s.name for s in data.sections}
+    rname = {r.id: r.name for r in data.rooms}
+
+    def label(key):
+        u = umap.get(key)
+        if not u:
+            return "(deleted class)", ""
+        return u.label, ", ".join(nm_sec.get(s, "?") for s in u.sections)
+
+    by_old, by_new = defaultdict(list), defaultdict(list)
+    for e in old:
+        by_old[e.key].append(e)
+    for e in new:
+        by_new[e.key].append(e)
+    changes = []
+    unchanged = 0
+    for key in sorted(set(by_old) | set(by_new)):
+        a, b = list(by_old.get(key, [])), list(by_new.get(key, []))
+        for e in list(a):
+            m = next((x for x in b if x.day == e.day and x.period == e.period), None)
+            if m:
+                a.remove(e)
+                b.remove(m)
+                if [r or "" for r in m.rooms] != [r or "" for r in e.rooms]:
+                    lb, secs = label(key)
+                    changes.append({"type": "room", "label": lb, "sections": secs, "from": grid.slot_name(e.day, e.period),
+                                    "to": grid.slot_name(m.day, m.period), "rooms_from": [rname.get(r, "-") for r in e.rooms if r], "rooms_to": [rname.get(r, "-") for r in m.rooms if r]})
+                else:
+                    unchanged += 1
+        for e, m in zip(a, b):
+            lb, secs = label(key)
+            changes.append({"type": "moved", "label": lb, "sections": secs, "from": grid.slot_name(e.day, e.period), "to": grid.slot_name(m.day, m.period),
+                            "rooms_from": [rname.get(r, "-") for r in e.rooms if r], "rooms_to": [rname.get(r, "-") for r in m.rooms if r]})
+        for e in a[len(b):]:
+            lb, secs = label(key)
+            changes.append({"type": "removed", "label": lb, "sections": secs, "from": grid.slot_name(e.day, e.period), "to": ""})
+        for m in b[len(a):]:
+            lb, secs = label(key)
+            changes.append({"type": "added", "label": lb, "sections": secs, "from": "", "to": grid.slot_name(m.day, m.period)})
+    return {"changes": changes, "unchanged": unchanged}
+
+
+@app.get("/api/timetables/{ttid}/diff/{other}")
+def diff(ttid: int, other: int, _: dict = Depends(current_user)):
+    a, b = load_tt(other), load_tt(ttid)
+    if a["term_id"] != b["term_id"]:
+        raise HTTPException(400, "Both timetables must belong to the same term.")
+    if a["kind"] != "generated" or b["kind"] != "generated":
+        raise HTTPException(400, "Compare works between generated timetables.")
+    _, data = load_term(a["term_id"])
+    return diff_entries(data, [Entry.model_validate(e) for e in a["entries"]], [Entry.model_validate(e) for e in b["entries"]])
+
+
+# ---- free teachers (substitution)
+
+
+@app.get("/api/timetables/{ttid}/free-teachers")
+def free_teachers(ttid: int, day: int, period: int, _: dict = Depends(current_user)):
+    tt = load_tt(ttid)
+    _, data = load_term(tt["term_id"])
+    flats, _, _ = tt_flats(data, tt)
+    busy = set()
+    load = Counter()
+    day_load = Counter()
+    for f in flats:
+        for t in f.teachers:
+            load[t] += f.duration
+            if f.day == day:
+                day_load[t] += f.duration
+            if f.day == day and f.period <= period < f.period + f.duration:
+                busy.add(t)
+    out = []
+    for t in data.teachers:
+        if t.id in busy or [day, period] in t.unavailable:
+            continue
+        out.append({"id": t.id, "name": t.name, "cadre": t.cadre, "week": load[t.id], "today": day_load[t.id]})
+    out.sort(key=lambda x: (x["today"], x["week"], x["name"]))
+    return {"free": out}
+
+
+# ---- export / publish
+
+
+@app.get("/api/timetables/{ttid}/export.xlsx")
+def tt_xlsx(ttid: int, _: dict = Depends(current_user)):
+    tt = load_tt(ttid)
+    _, data = load_term(tt["term_id"])
+    flats, _, _ = tt_flats(data, tt)
+    title = f"{data.settings.term_label or ''} {tt['name']} ({tt['status'].upper()})".strip()
+    return _xlsx(export_timetable(data, flats, title, summarize(data, flats)), f"{_safe_name(tt['name'])}.xlsx")
+
+
+def _pdf_title(data: TermData, tt: dict) -> str:
+    status = {"final": "Final", "tentative": "Tentative", "draft": "Draft"}.get(tt["status"], "")
+    return f"{status} Time Table {data.settings.term_label}".strip()
+
+
+@app.get("/api/timetables/{ttid}/export.pdf")
+def tt_pdf(ttid: int, kind: str = "master", _: dict = Depends(current_user)):
+    if kind not in ("master", "section", "teacher", "room"):
+        raise HTTPException(400, "Unknown PDF kind.")
+    tt = load_tt(ttid)
+    _, data = load_term(tt["term_id"])
+    flats, issues, entries = full_check(data, tt)
+    title = _pdf_title(data, tt)
+    if kind == "master":
+        bad = {fid for i in issues if i.severity == "error" for fid in i.flats}
+        content = master_pdf(data, flats, title, bad)
+    else:
+        content = entity_pdf(data, flats, title, kind)
+    name = f"{_safe_name(tt['name'])}_{kind}.pdf"
+    return Response(content, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.get("/api/timetables/{ttid}/compare/{other}")
+def compare(ttid: int, other: int, _: dict = Depends(current_user)):
+    a, b = load_tt(ttid), load_tt(other)
+    if a["term_id"] != b["term_id"]:
+        raise HTTPException(400, "Both timetables must belong to the same term.")
+    _, data = load_term(a["term_id"])
+    out = []
+    for tt in (a, b):
+        flats, issues, _ = full_check(data, tt)
+        bad = {fid for i in issues if i.severity == "error" for fid in i.flats}
+        out.append({
+            "id": tt["id"], "name": tt["name"], "kind": tt["kind"], "status": tt["status"],
+            "counts": counts(issues), "scorecard": scorecard(data, flats, issues),
+            "flats": [flat_dict(f) for f in flats], "bad": sorted(bad),
+        })
+    # weekly hours per section / subject / batch, side by side, against what the allotment needs
+    from .expand import requirements
+
+    need = requirements(data)
+    sec_name = {s.id: s.name for s in data.sections}
+    sub_name = {s.id: (s.short or s.code) for s in data.subjects}
+    cb_name = {c.id: c.name for c in data.combined}
+    hrs = []
+    for tt in (a, b):
+        flats, _, _ = tt_flats(data, tt)
+        hm: dict = defaultdict(int)
+        for f in flats:
+            for s in f.sections:
+                hm[(s, f.subject_key, f.batch)] += f.duration
+        hrs.append(hm)
+    rows = []
+    keys = set(need) | set(hrs[0]) | set(hrs[1])
+    for k in sorted(keys, key=lambda x: (sec_name.get(x[0], "~"), str(x[1]), -1 if x[2] is None else x[2])):
+        s, sk, bt = k
+        label = sub_name.get(sk[4:], sk) if sk.startswith("sub:") else cb_name.get(sk[3:], sk.split(":", 1)[-1])
+        rows.append({"section": sec_name.get(s, "?"), "subject": label + (f" lab B{bt + 1}" if bt is not None else ""),
+                     "need": need.get(k, 0), "a": hrs[0].get(k, 0), "b": hrs[1].get(k, 0)})
+    return {"a": out[0], "b": out[1], "hours": rows}
+
+
+@app.get("/api/timetables/{ttid}/export.csv")
+def tt_csv(ttid: int, _: dict = Depends(current_user)):
+    tt = load_tt(ttid)
+    _, data = load_term(tt["term_id"])
+    flats, _, _ = tt_flats(data, tt)
+    return Response("﻿" + export_csv(data, flats), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{_safe_name(tt["name"])}.csv"'})
+
+
+class PublishIn(BaseModel):
+    revision: int
+    published: bool
+
+
+@app.post("/api/timetables/{ttid}/publish")
+def publish(ttid: int, body: PublishIn, user: dict = Depends(need("editor"))):
+    tt = load_tt(ttid)
+    _, data = load_term(tt["term_id"])
+    fields: dict[str, Any] = {"published": 1 if body.published else 0}
+    if body.published:
+        flats, _, _ = tt_flats(data, tt)
+        fields["snapshot"] = {
+            "title": tt["name"],
+            "status": tt["status"],
+            "published_at": time.time(),
+            "settings": data.settings.model_dump(),
+            "sections": [{"id": s.id, "name": s.name} for s in data.sections],
+            "teachers": [{"id": t.id, "name": t.name, "short": t.short} for t in data.teachers],
+            "rooms": [{"id": r.id, "name": r.name} for r in data.rooms],
+            "subjects": [{"id": s.id, "code": s.code, "short": s.short, "name": s.name} for s in data.subjects],
+            "flats": [flat_dict(f) for f in flats],
+            "college": college_matrix(data, flats),
+        }
+        if not tt.get("public_token"):
+            fields["public_token"] = store.new_token()
+    rev = store.update_timetable(ttid, body.revision, **fields)
+    store.audit(user["username"], "published" if body.published else "unpublished", {"timetable": ttid})
+    return {"revision": rev, "token": fields.get("public_token") or tt.get("public_token")}
+
+
+@app.get("/api/public/{token}")
+def public(token: str):
+    tt = store.get_timetable_by_token(token)
+    if not tt or not tt.get("snapshot"):
+        raise HTTPException(404, "This timetable is not published.")
+    return tt["snapshot"]
+
+
+# ------------------------------------------------------------------ pages
+
+
+@app.get("/healthz")
+def health():
+    return {"ok": True, "version": VERSION}
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/p/{token}")
+def public_page(token: str):
+    return FileResponse(STATIC / "public.html")
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")

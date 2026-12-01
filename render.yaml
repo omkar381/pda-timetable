@@ -1,0 +1,26 @@
+# Render blueprint — the server (API + data). Render dashboard → New → Blueprint → this repository.
+# Free plan: no persistent disk, so the database is reset whenever the service restarts or
+# sleeps (after 15 minutes idle). For permanent data switch to a paid plan and add a disk:
+#     plan: starter
+#     disk: { name: timetable-data, mountPath: /var/data, sizeGB: 1 }   (and TT_DATA_DIR=/var/data)
+services:
+  - type: web
+    name: pda-timetable-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers --forwarded-allow-ips "*"
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: TT_SECRET_KEY
+        generateValue: true
+      - key: TT_SECURE_COOKIES
+        value: "1"
+      # the website address(es) on Vercel / Cloudflare Pages, comma separated
+      - key: TT_CORS_ORIGINS
+        sync: false
+      - key: TT_SOLVER_WORKERS
+        value: "2"
