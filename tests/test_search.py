@@ -1,0 +1,81 @@
+"""Plain-language timetable search."""
+import os
+import tempfile
+
+os.environ.setdefault("TT_DATA_DIR", tempfile.mkdtemp(prefix="tt_search_"))
+os.environ.setdefault("TT_ADMIN_PASSWORD", "admin-pass-123")
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.checker import raw_to_flats  # noqa: E402
+from app.demo import demo_data, demo_raw_rows  # noqa: E402
+from app.main import app  # noqa: E402
+from app.search import Engine  # noqa: E402
+
+H = {"X-TT": "1"}
+WED, AT_1140 = 2, 11 * 60 + 40  # Wednesday, period III
+
+
+@pytest.fixture(scope="module")
+def eng():
+    d = demo_data()
+    flats, _ = raw_to_flats(d, demo_raw_rows(d))
+    return Engine(d, flats)
+
+
+def ask(eng, q, day=WED, minute=AT_1140):
+    return eng.answer(q, day, minute)
+
+
+def text(r):
+    return " ".join([a["title"] + " " + " ".join(a["lines"]) for a in r["answers"]])
+
+
+def test_section_now(eng):
+    r = ask(eng, "what is running in IIIB now")
+    assert "Section IIIB" in r["understood"] and "DSC" in text(r) and "LH26" in text(r)
+    assert ask(eng, "3 b now")["understood"] == r["understood"]
+
+
+def test_where_is_teacher(eng):
+    r = ask(eng, "where is Rekha")
+    assert "free" in text(r) and "Next:" in text(r)
+    r = ask(eng, "where is Rameshwari now")
+    assert "OOPS" in text(r) and "LH22" in text(r)
+
+
+def test_free_questions(eng):
+    assert "Tue:" in text(ask(eng, "Sayyada free on Tuesday"))
+    r = ask(eng, "free labs Friday P5")
+    assert r["answers"][0]["title"].startswith("Free labs") and "L1" in text(r)
+    assert "In use" in text(ask(eng, "is LH22 free on Thursday period 3"))
+
+
+def test_who_and_when(eng):
+    r = ask(eng, "who teaches DSDO in 3B")
+    assert "Shradha" in text(r)
+    r = ask(eng, "when is OS for 3A")
+    assert r["answers"][0]["title"] == "OS for IIIA" and len(r["answers"][0]["lines"]) == 3
+
+
+def test_time_edge_cases(eng):
+    assert "no classes" in text(ask(eng, "where is Rekha now", day=6)).lower()  # Sunday
+    assert "over for today" in text(ask(eng, "IIIA now", minute=22 * 60))
+    r = ask(eng, "IIIA now", minute=13 * 60 + 30)  # lunch
+    assert "Between periods" in text(r)
+    assert "closed" in text(ask(eng, "IIIA now", day=5, minute=15 * 60))  # Saturday half day
+
+
+def test_unknown_question_gives_examples(eng):
+    assert "Try for example" in text(ask(eng, "hello there"))
+
+
+def test_search_api_open_to_all_roles():
+    c = TestClient(app)
+    c.post("/api/login", json={"username": os.environ.get("TT_ADMIN_USER", "hod_cse"), "password": os.environ["TT_ADMIN_PASSWORD"]}, headers=H)
+    tid = c.post("/api/terms/demo", headers=H).json()["id"]
+    r = c.get("/api/search", params={"q": "where is Rameshwari now", "term": tid, "day": WED, "minute": AT_1140})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["timetable"] and "OOPS" in text(j)

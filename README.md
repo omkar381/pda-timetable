@@ -16,6 +16,18 @@ It handles the hard parts of a real engineering-college timetable:
   as few classes as possible, and lists exactly what moved.
 - **Checking a hand-made timetable.** Upload it from Excel and every rule is checked.
 
+## New in version 2.3
+
+- **Ask the timetable** — a search box in the menu bar (press **/** to jump to it) that answers plain questions from the
+  approved timetable, using the current day and time:
+  - *what is running in IIIB now* · *VII sem now* · *what is happening at 11.30 on Wednesday*
+  - *where is Rekha now* · *Pankaj tomorrow* · *Rameshwari workload*
+  - *Sayyada free on Tuesday* · *free halls now* · *free labs Friday P5* · *is LH22 free Thursday period 3* · *who is in L2 now*
+  - *who teaches DSDO in 3B* · *when is OS for 3A* · *AIML*
+  - *IA test VA* (from the CIE test timetables)
+
+  It knows breaks, lunch, the Saturday half day, Sundays and after-college hours. Faculty accounts can use it too.
+
 ## New in version 2.2
 
 - **CIE / IA test timetables** (menu **CIE tests**), in the department's own sheet format:
@@ -32,7 +44,7 @@ It handles the hard parts of a real engineering-college timetable:
 
 ## New in version 2.1
 
-- **Installable Windows application** (`PDA-Timetable-Setup-2.2.0.exe`):
+- **Installable Windows application** (`PDA-Timetable-Setup-2.3.0.exe`):
   - Works with **no internet**.
   - Opens in its own window with the college emblem.
   - Keeps all data on the computer in `%LOCALAPPDATA%\PDA Timetable\data`.
@@ -57,7 +69,7 @@ These accounts are created only on a new, empty installation. On a public server
 
 ## Install on a college PC (offline)
 
-1. Run **`PDA-Timetable-Setup-2.2.0.exe`**. It installs for the current user, so no administrator rights are needed.
+1. Run **`PDA-Timetable-Setup-2.3.0.exe`**. It installs for the current user, so no administrator rights are needed.
 2. Open **PDA Timetable** from the Start menu or the desktop shortcut.
 3. Log in with one of the accounts above.
 

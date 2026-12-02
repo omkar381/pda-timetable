@@ -394,3 +394,26 @@ table.data td.clickable:hover { background: var(--blue-l); }
   .print-only { display: block; }
   @page { size: A4 landscape; margin: 8mm; }
 }
+
+/* ask-the-timetable search */
+.qsearch { position: relative; display: flex; align-items: center; gap: 6px; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.25); border-radius: 6px; padding: 0 8px; margin: 0 8px; color: #fff; }
+.qsearch input { background: transparent; border: none; color: #fff; width: 300px; padding: 6px 2px; font-size: 13px; outline: none; box-shadow: none; }
+.qsearch input::placeholder { color: rgba(255,255,255,.75); }
+.qsearch:focus-within { background: #fff; color: #1f2937; }
+.qsearch:focus-within input { color: #111827; }
+.qsearch:focus-within input::placeholder { color: #6b7280; }
+.qpanel { position: absolute; right: 0; top: calc(100% + 6px); width: min(640px, 92vw); max-height: 70vh; overflow: auto; background: #fff; color: #111827; border: 1px solid #d1d5db; border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.18); padding: 10px; z-index: 60; text-align: left; }
+.qhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: #4b5563; margin-bottom: 8px; }
+.qtag { background: #eef2ff; color: #1e3a8a; border-radius: 10px; padding: 1px 8px; font-weight: 600; }
+.qsrc { margin-left: auto; }
+.qchips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-btn { font-size: 12px; padding: 4px 9px; border-radius: 14px; background: #f3f4f6; border: 1px solid #e5e7eb; color: #111827; cursor: pointer; }
+.chip-btn:hover { background: #e0e7ff; border-color: #c7d2fe; }
+.qcard { border: 1px solid #e5e7eb; border-left: 4px solid #6b7280; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+.qcard.now { border-left-color: #1d4ed8; } .qcard.free { border-left-color: #15803d; } .qcard.list { border-left-color: #7c3aed; } .qcard.info { border-left-color: #b45309; }
+.qcard .qt { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 13.5px; margin-bottom: 4px; }
+.qcard .ql { font-size: 13px; line-height: 1.5; }
+.qcard .ql .ind { padding-left: 14px; }
+.qcard .ql .dayh { font-weight: 700; margin-top: 4px; }
+@media (max-width: 900px) { .qsearch input { width: 170px; } }
+@media print { .qsearch { display: none !important; } }

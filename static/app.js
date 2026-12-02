@@ -304,7 +304,7 @@ function renderSide() {
   const t = CTX ? (k) => `#/term/${CTX.termId}/${k}` : null;
   const di = (k, label, ic) => h("a", { href: t(k), class: NAV === k ? "on" : "" }, icon(ic, 15), label);
   if (isFaculty()) {
-    $menu.replaceChildren(link("My timetable", "calendar", "#/", "my"), link("My account", "user", "#/account", "account"));
+    $menu.replaceChildren(link("My timetable", "calendar", "#/", "my"), link("My account", "user", "#/account", "account"), h("span", { class: "spacer" }), searchBox());
     return;
   }
   const items = [link("Home", "home", "#/", "home")];
@@ -322,7 +322,7 @@ function renderSide() {
     );
   }
   if (isAdmin()) items.push(drop("Administration", "shield", ["users"], [h("a", { href: "#/users", class: NAV === "users" ? "on" : "" }, icon("users", 15), "Users & activity log")]));
-  items.push(h("span", { class: "spacer" }));
+  items.push(h("span", { class: "spacer" }), searchBox());
   if (CTX) items.push(h("div", { class: "termtag" }, "Term:", h("b", { title: CTX.termName }, CTX.termName), h("a", { href: "#/" }, "change")));
   $menu.replaceChildren(...items);
 }
@@ -2054,5 +2054,75 @@ async function viewMy() {
       h("div", { class: "card-b print-area" }, printHeader(st, `Faculty time table — ${r.teacher.name}`), h("div", { class: "tablewrap" }, entityGrid(st, r.flats, "teacher", r.teacher.id, nm)), signatures(st))),
   );
 }
+
+/* ====================================================================== ask the timetable (search) */
+const SEARCH_EXAMPLES = [
+  "What is running in IIIB now", "Where is Rekha now", "Sayyada free on Tuesday", "Free halls now", "Free labs Friday P5",
+  "Is LH22 free Thursday period 3", "Who teaches DSDO in 3B", "When is OS for 3A", "Who is in L2 now", "VII sem now",
+  "IIIA timetable Monday", "Pankaj tomorrow", "What is happening at 11.30 on Wednesday", "IA test VA", "Rameshwari workload",
+];
+let SEARCH_LAST = "";
+
+function searchBox() {
+  const wrap = h("div", { class: "qsearch" });
+  const input = h("input", { type: "search", placeholder: "Ask: where is Rekha now? · IIIB now · free halls…", value: SEARCH_LAST, "aria-label": "Ask the timetable", autocomplete: "off" });
+  const panel = h("div", { class: "qpanel" });
+  let timer = null;
+  let seq = 0;
+  const close = () => { panel.remove(); document.removeEventListener("mousedown", outside); };
+  const outside = (e) => { if (!wrap.contains(e.target)) close(); };
+  const open = () => { if (!panel.isConnected) { wrap.append(panel); setTimeout(() => document.addEventListener("mousedown", outside), 0); } };
+  const examples = () => {
+    panel.replaceChildren(
+      h("div", { class: "qhead" }, icon("search", 14), "Ask the timetable in plain words — sections, faculty, halls, labs, subjects, days, periods, “now”, “free”, “who”, “when”, “IA test”."),
+      h("div", { class: "qchips" }, SEARCH_EXAMPLES.map((x) => h("button", { class: "chip-btn", onclick: (e) => { e.stopPropagation(); input.value = x; run(); } }, x))));
+    open();
+  };
+  const show = (r) => {
+    const kids = [];
+    kids.push(h("div", { class: "qhead" },
+      r.understood?.length ? [h("span", { class: "muted" }, "Understood: "), r.understood.map((u) => h("span", { class: "qtag" }, u))] : null,
+      r.timetable ? h("span", { class: "muted small qsrc" }, `from “${r.timetable.name}”${r.timetable.status === "final" ? " (Final)" : ""}`) : null));
+    for (const a of r.answers) {
+      kids.push(h("div", { class: "qcard " + a.kind },
+        h("div", { class: "qt" }, icon(a.kind === "now" ? "clock" : a.kind === "free" ? "check" : a.kind === "info" ? "info" : "calendar", 15), a.title),
+        h("div", { class: "ql" }, a.lines.map((l) => h("div", { class: l.startsWith("  ") ? "ind" : /^[A-Z][a-z]{2}:$/.test(l) ? "dayh" : "" }, l.trim())))));
+    }
+    panel.replaceChildren(...kids);
+    open();
+  };
+  const run = async () => {
+    const q = input.value.trim();
+    SEARCH_LAST = q;
+    if (!q) return examples();
+    const my = ++seq;
+    const now = new Date();
+    const params = new URLSearchParams({ q, day: String((now.getDay() + 6) % 7), minute: String(now.getHours() * 60 + now.getMinutes()) });
+    if (CTX?.termId) params.set("term", CTX.termId);
+    try {
+      const r = await api("GET", `/api/search?${params}`);
+      if (my === seq) show(r);
+    } catch (e) {
+      if (my === seq) { panel.replaceChildren(h("div", { class: "qcard info" }, h("div", { class: "qt" }, icon("alert", 15), e.message))); open(); }
+    }
+  };
+  input.addEventListener("focus", () => (input.value.trim() ? run() : examples()));
+  input.addEventListener("click", (e) => e.stopPropagation());
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 350); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { clearTimeout(timer); run(); }
+    if (e.key === "Escape") { close(); input.blur(); }
+  });
+  wrap.append(icon("search", 15), input);
+  return wrap;
+}
+// press "/" anywhere to jump to the search box
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+  const inp = document.querySelector(".qsearch input");
+  if (inp) { e.preventDefault(); inp.focus(); }
+});
 
 route();

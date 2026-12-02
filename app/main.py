@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, cie, cie_export, jobs, store
+from . import auth, cie, cie_export, jobs, search, store
 from .checker import (
     Flat,
     check_data,
@@ -42,7 +42,7 @@ from .expand import TimeGrid, build_units
 from .models import Entry, RawRow, TermData
 from .solver import solve
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
@@ -133,7 +133,7 @@ def current_user(request: Request) -> dict:
     return user
 
 
-FACULTY_PATHS = ("/api/me", "/api/my", "/api/logout")
+FACULTY_PATHS = ("/api/me", "/api/my", "/api/logout", "/api/search")
 
 
 def need(role: str):
@@ -1450,6 +1450,55 @@ def test_pdf_export(test_id: int, _: dict = Depends(current_user)):
 def test_xlsx_export(test_id: int, _: dict = Depends(current_user)):
     row, data, plan = load_test(test_id)
     return _xlsx(cie_export.test_xlsx(data, plan.name, data.settings.term_label, cie.build(data, plan)), plan.name)
+
+
+# ------------------------------------------------------------------ search
+
+
+def _pick_timetable(term_id: int) -> Optional[dict]:
+    """The timetable everyone should follow: Final, else published, else the newest."""
+    tts = store.list_timetables(term_id)
+    return (next((t for t in tts if t["status"] == "final"), None) or next((t for t in tts if t["published"]), None)
+            or next((t for t in tts if t["kind"] == "generated"), None) or (tts[0] if tts else None))
+
+
+@app.get("/api/search")
+def search_api(q: str = "", term: Optional[int] = None, day: Optional[int] = None, minute: Optional[int] = None,
+               user: dict = Depends(current_user)):
+    q = q.strip()[:200]
+    if user["role"] == "faculty":
+        t, _, _ = _teacher_term(user.get("teacher") or "")
+        if t is None:
+            raise HTTPException(404, "No term found for your account.")
+        term = t["id"]
+    if term is None:
+        terms = store.list_terms()
+        if not terms:
+            raise HTTPException(404, "There is no term yet.")
+        term = terms[0]["id"]
+    t, data = load_term(term)
+    pick = _pick_timetable(term)
+    flats = []
+    if pick:
+        flats, _, _ = tt_flats(data, load_tt(pick["id"]))
+    tests = []
+    for row in store.list_tests(term):
+        try:
+            v = cie.build(data, cie.TestPlan.model_validate(row["plan"]))
+            tests.append({"name": row["name"], "rows": v["rows"]})
+        except Exception:
+            continue
+    # "today" from the browser's clock (the server may be in another time zone); Python weekday: Mon = 0
+    if day is not None and not 0 <= day <= 6:
+        day = None
+    if minute is not None and not 0 <= minute < 24 * 60:
+        minute = None
+    res = search.Engine(data, flats, tests).answer(q, day, minute) if q else {"query": "", "understood": [], "answers": []}
+    res["term"] = {"id": t["id"], "name": t["name"]}
+    res["timetable"] = {"id": pick["id"], "name": pick["name"], "status": pick["status"]} if pick else None
+    if not pick and q:
+        res["answers"].insert(0, {"title": "No timetable yet", "lines": ["This term has no timetable, so only allotment questions can be answered."], "kind": "info"})
+    return res
 
 
 # ------------------------------------------------------------------ pages
