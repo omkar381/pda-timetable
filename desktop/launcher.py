@@ -42,9 +42,9 @@ def log(msg: str) -> None:
         pass
 
 
-def alive(port: int) -> bool:
+def alive(port: int, timeout: float = 1.5) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1.5) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=timeout) as r:
             return r.status == 200
     except Exception:
         return False
@@ -66,7 +66,7 @@ def free_port() -> int:
 class DesktopApi:
     """Called from the page (window.pywebview.api) to save downloads with a Save-as dialog."""
 
-    window = None
+    _window = None  # private: pywebview must not walk the window object when exposing this API
 
     def save_file(self, name: str, b64: str):
         import base64
@@ -75,7 +75,7 @@ class DesktopApi:
 
         downloads = Path.home() / "Downloads"
         safe = "".join(ch for ch in (name or "file") if ch not in '<>:"/\\|?*').strip() or "file"
-        res = self.window.create_file_dialog(webview.FileDialog.SAVE, directory=str(downloads if downloads.exists() else Path.home()), save_filename=safe)
+        res = self._window.create_file_dialog(webview.FileDialog.SAVE, directory=str(downloads if downloads.exists() else Path.home()), save_filename=safe)
         if not res:
             return None
         path = res if isinstance(res, str) else res[0]
@@ -95,18 +95,52 @@ class DesktopApi:
             subprocess.Popen(["explorer", "/select,", str(Path(path))])
 
 
-def open_ui(url: str, on_close=None) -> None:
-    try:
-        import webview  # Microsoft Edge WebView2 window
+SPLASH = """<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{height:100%;margin:0;font-family:"Segoe UI",Arial,sans-serif;background:#f4f6fb;color:#0f2a55}
+.box{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center}
+.soc{font-size:12px;letter-spacing:.08em;color:#475569}
+.inst{font-size:22px;font-weight:800}
+.app{font-size:15px;color:#1b5eae;font-weight:600}
+.spin{margin-top:18px;width:34px;height:34px;border:4px solid #cbd5e1;border-top-color:#1b5eae;border-radius:50%;animation:s 0.8s linear infinite}
+.msg{font-size:13px;color:#64748b}
+@keyframes s{to{transform:rotate(360deg)}}
+</style></head><body><div class="box">
+<div class="soc">HYDERABAD KARNATAKA EDUCATION SOCIETY'S</div>
+<div class="inst">Poojya Doddappa Appa College of Engineering, Kalaburagi</div>
+<div class="app">Timetable Management System</div>
+<div class="spin"></div><div class="msg" id="m">Starting…</div>
+</div></body></html>"""
 
-        webview.settings["ALLOW_DOWNLOADS"] = True  # fallback: plain downloads go to the Downloads folder
-        icon = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "static" / "brand" / "pda.ico"
-        api = DesktopApi()
-        api.window = webview.create_window(APP_TITLE, url, width=1440, height=900, min_size=(1100, 700), text_select=True, js_api=api)
-        webview.start(private_mode=False, storage_path=str(DATA / "webview"), icon=str(icon) if icon.exists() else None)
-        return
-    except Exception as e:  # noqa: BLE001
-        log(f"WebView window not available ({e}); using the default browser")
+
+def start_server() -> tuple[int, object, threading.Thread]:
+    import uvicorn
+
+    from app.main import app
+
+    port = free_port()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False, log_config=None)
+    server = uvicorn.Server(config)
+    th = threading.Thread(target=server.run, daemon=True)
+    th.start()
+    for _ in range(300):
+        if alive(port, timeout=0.5):
+            break
+        time.sleep(0.05)
+    INSTANCE.write_text(json.dumps({"port": port, "pid": os.getpid()}))
+    log(f"started on port {port}, data in {DATA}")
+    return port, server, th
+
+
+def warm_up() -> None:
+    try:
+        from app.main import warm_up as w
+
+        w()
+    except Exception:
+        pass
+
+
+def browser_fallback(url: str) -> None:
     import webbrowser
 
     webbrowser.open(url)
@@ -130,39 +164,78 @@ def open_ui(url: str, on_close=None) -> None:
 
 def main() -> None:
     # one copy only: if the app is already running, just show it
+    existing = None
     try:
         info = json.loads(INSTANCE.read_text())
-        if alive(int(info["port"])):
-            open_ui(f"http://127.0.0.1:{info['port']}/")
-            return
+        if alive(int(info["port"]), timeout=0.7):
+            existing = f"http://127.0.0.1:{info['port']}/"
     except Exception:
         pass
 
-    import uvicorn
-
-    from app.main import app
-
-    port = free_port()
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False, log_config=None)
-    server = uvicorn.Server(config)
-    th = threading.Thread(target=server.run, daemon=True)
-    th.start()
-    for _ in range(150):
-        if alive(port):
-            break
-        time.sleep(0.1)
-    INSTANCE.write_text(json.dumps({"port": port, "pid": os.getpid()}))
-    log(f"started on port {port}, data in {DATA}")
     try:
-        open_ui(f"http://127.0.0.1:{port}/")
-    finally:
-        server.should_exit = True
-        th.join(timeout=5)
+        import webview  # Microsoft Edge WebView2 window
+    except Exception as e:  # noqa: BLE001
+        log(f"WebView window not available ({e}); using the default browser")
+        webview = None
+
+    if webview is None:
+        if existing:
+            browser_fallback(existing)
+            return
+        port, server, th = start_server()
         try:
-            INSTANCE.unlink()
-        except OSError:
-            pass
-        log("stopped")
+            browser_fallback(f"http://127.0.0.1:{port}/")
+        finally:
+            server.should_exit = True
+        return
+
+    # Show the window at once with a "Starting…" screen, then load the program behind it.
+    webview.settings["ALLOW_DOWNLOADS"] = True  # fallback: plain downloads go to the Downloads folder
+    icon = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "static" / "brand" / "pda.ico"
+    api = DesktopApi()
+    window = webview.create_window(APP_TITLE, url=existing, html=None if existing else SPLASH, width=1440, height=900,
+                                   min_size=(1100, 700), text_select=True, js_api=api, background_color="#f4f6fb")
+    api._window = window
+    state: dict = {}
+    ready = threading.Event()
+
+    def serve():
+        # starts at the same time as the window, not after it
+        try:
+            port, server, th = start_server()
+            state.update(port=port, server=server, th=th)
+        except Exception as e:  # noqa: BLE001
+            log(f"could not start: {e!r}")
+            state["error"] = str(e)
+        ready.set()
+
+    def boot():
+        if existing:
+            return
+        ready.wait()
+        if "error" in state:
+            try:
+                window.evaluate_js(f"document.getElementById('m').textContent = {json.dumps('Could not start: ' + state['error'])}")
+            except Exception:
+                pass
+            return
+        window.load_url(f"http://127.0.0.1:{state['port']}/")
+        threading.Thread(target=warm_up, daemon=True).start()
+
+    if not existing:
+        threading.Thread(target=serve, daemon=True).start()
+
+    try:
+        webview.start(boot, private_mode=False, storage_path=str(DATA / "webview"), icon=str(icon) if icon.exists() else None)
+    finally:
+        if state.get("server"):
+            state["server"].should_exit = True
+            state["th"].join(timeout=5)
+            try:
+                INSTANCE.unlink()
+            except OSError:
+                pass
+            log("stopped")
 
 
 if __name__ == "__main__":

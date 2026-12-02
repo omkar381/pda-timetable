@@ -45,10 +45,7 @@ LEFT = Alignment(wrap_text=True, vertical="top", horizontal="left")
 SPLIT = re.compile(r"\s*[,;/]\s*")
 
 
-class ImportErrors(Exception):
-    def __init__(self, errors: list[str]):
-        super().__init__("; ".join(errors[:5]))
-        self.errors = errors
+from .errors import ImportErrors  # noqa: E402,F401  (re-exported)
 
 
 def _norm(s: Any) -> str:

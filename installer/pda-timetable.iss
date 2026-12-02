@@ -2,7 +2,7 @@
 ; Build with:  ISCC.exe installer\pda-timetable.iss   (after desktop\build_exe.ps1 has built dist\PDA-Timetable)
 
 #define AppName "PDA Timetable Management System"
-#define AppVersion "2.3.1"
+#define AppVersion "2.3.2"
 #define AppPublisher "Department of CSE, PDA College of Engineering, Kalaburagi"
 #define AppExe "PDA-Timetable.exe"
 

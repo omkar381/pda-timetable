@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, cie, cie_export, jobs, search, store
+from . import auth, cie, jobs, search, store
 from .checker import (
     Flat,
     check_data,
@@ -27,22 +27,59 @@ from .checker import (
 from .catalog import catalog_json
 from .checker import scorecard
 from .demo import demo_data, demo_raw_rows
+from .errors import ImportErrors
 from .layout import allotment_boxes, college_matrix
-from .pdf import entity_pdf, master_pdf
-from .excel_io import (
-    ImportErrors,
-    export_csv,
-    export_data,
-    export_timetable,
-    import_data,
-    import_raw,
-    raw_template,
-)
 from .expand import TimeGrid, build_units
 from .models import Entry, RawRow, TermData
-from .solver import solve
 
-VERSION = "2.3.1"
+
+# The solver (OR-Tools), Excel (openpyxl) and PDF (ReportLab) libraries are large and take
+# seconds to load on a college PC, so they are loaded the first time they are needed
+# instead of when the program starts.
+def solve(*a, **k):
+    from .solver import solve as f
+    return f(*a, **k)
+
+
+def master_pdf(*a, **k):
+    from .pdf import master_pdf as f
+    return f(*a, **k)
+
+
+def entity_pdf(*a, **k):
+    from .pdf import entity_pdf as f
+    return f(*a, **k)
+
+
+def _excel(name):
+    def call(*a, **k):
+        from . import excel_io
+        return getattr(excel_io, name)(*a, **k)
+    call.__name__ = name
+    return call
+
+
+export_csv, export_data, export_timetable = _excel("export_csv"), _excel("export_data"), _excel("export_timetable")
+import_data, import_raw, raw_template = _excel("import_data"), _excel("import_raw"), _excel("raw_template")
+
+
+class _LazyCieExport:
+    def __getattr__(self, name):
+        from . import cie_export as m
+        return getattr(m, name)
+
+
+cie_export = _LazyCieExport()
+
+
+def warm_up() -> None:
+    """Load the heavy libraries in the background after start-up, so the first PDF / generate is quick too."""
+    try:
+        from . import cie_export as _a, excel_io as _b, pdf as _c, solver as _d  # noqa: F401
+    except Exception:
+        pass
+
+VERSION = "2.3.2"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
