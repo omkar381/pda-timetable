@@ -345,9 +345,7 @@ class Engine:
         elif a.period is not None or a.day is not None:
             self.ans_all_at(a, out)
         if not out:
-            out.append(card("I did not understand that", [
-                "Try for example:", "• what is running in IIIB now", "• where is Rekha now", "• Sayyada free on Tuesday",
-                "• free halls now  ·  free labs Friday P5", "• who teaches DSDO in 3B", "• when is OS for 3A", "• who is in L2 now", "• IA test VA"], "info"))
+            out.append(card("No answer found", ["Name a section, faculty member, hall, lab or subject, with a day or period if needed."], "info"))
         return self.done(a, understood, out)
 
     def done(self, a: Ask, understood: list, out: list) -> dict:

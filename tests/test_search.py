@@ -68,7 +68,7 @@ def test_time_edge_cases(eng):
 
 
 def test_unknown_question_gives_examples(eng):
-    assert "Try for example" in text(ask(eng, "hello there"))
+    assert "No answer found" in text(ask(eng, "hello there"))
 
 
 def test_search_api_open_to_all_roles():

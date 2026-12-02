@@ -42,7 +42,7 @@ from .expand import TimeGrid, build_units
 from .models import Entry, RawRow, TermData
 from .solver import solve
 
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 

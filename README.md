@@ -44,7 +44,7 @@ It handles the hard parts of a real engineering-college timetable:
 
 ## New in version 2.1
 
-- **Installable Windows application** (`PDA-Timetable-Setup-2.3.0.exe`):
+- **Installable Windows application** (`PDA-Timetable-Setup-2.3.1.exe`):
   - Works with **no internet**.
   - Opens in its own window with the college emblem.
   - Keeps all data on the computer in `%LOCALAPPDATA%\PDA Timetable\data`.
@@ -69,7 +69,7 @@ These accounts are created only on a new, empty installation. On a public server
 
 ## Install on a college PC (offline)
 
-1. Run **`PDA-Timetable-Setup-2.3.0.exe`**. It installs for the current user, so no administrator rights are needed.
+1. Run **`PDA-Timetable-Setup-2.3.1.exe`**. It installs for the current user, so no administrator rights are needed.
 2. Open **PDA Timetable** from the Start menu or the desktop shortcut.
 3. Log in with one of the accounts above.
 

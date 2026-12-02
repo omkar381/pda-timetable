@@ -2056,28 +2056,18 @@ async function viewMy() {
 }
 
 /* ====================================================================== ask the timetable (search) */
-const SEARCH_EXAMPLES = [
-  "What is running in IIIB now", "Where is Rekha now", "Sayyada free on Tuesday", "Free halls now", "Free labs Friday P5",
-  "Is LH22 free Thursday period 3", "Who teaches DSDO in 3B", "When is OS for 3A", "Who is in L2 now", "VII sem now",
-  "IIIA timetable Monday", "Pankaj tomorrow", "What is happening at 11.30 on Wednesday", "IA test VA", "Rameshwari workload",
-];
 let SEARCH_LAST = "";
 
 function searchBox() {
   const wrap = h("div", { class: "qsearch" });
-  const input = h("input", { type: "search", placeholder: "Ask: where is Rekha now? · IIIB now · free halls…", value: SEARCH_LAST, "aria-label": "Ask the timetable", autocomplete: "off" });
+  const input = h("input", { type: "search", placeholder: "Ask the timetable…", value: SEARCH_LAST, "aria-label": "Ask the timetable", autocomplete: "off" });
   const panel = h("div", { class: "qpanel" });
   let timer = null;
   let seq = 0;
   const close = () => { panel.remove(); document.removeEventListener("mousedown", outside); };
   const outside = (e) => { if (!wrap.contains(e.target)) close(); };
   const open = () => { if (!panel.isConnected) { wrap.append(panel); setTimeout(() => document.addEventListener("mousedown", outside), 0); } };
-  const examples = () => {
-    panel.replaceChildren(
-      h("div", { class: "qhead" }, icon("search", 14), "Ask the timetable in plain words — sections, faculty, halls, labs, subjects, days, periods, “now”, “free”, “who”, “when”, “IA test”."),
-      h("div", { class: "qchips" }, SEARCH_EXAMPLES.map((x) => h("button", { class: "chip-btn", onclick: (e) => { e.stopPropagation(); input.value = x; run(); } }, x))));
-    open();
-  };
+  const examples = () => close();
   const show = (r) => {
     const kids = [];
     kids.push(h("div", { class: "qhead" },
