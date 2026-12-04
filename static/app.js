@@ -314,8 +314,9 @@ function renderSide() {
       drop("Master data", "database", ["settings", "rooms", "teachers", "sections", "subjects"], [
         di("settings", "Settings & letterhead", "settings"), di("rooms", "Rooms & laboratories", "door"), di("teachers", "Faculty", "users"),
         di("sections", "Sections", "layers"), di("subjects", "Subjects (22 / 25 Series)", "book")]),
-      drop("Planning", "clipboard", ["allotments", "labs", "combined"], [
-        di("allotments", "Class allotment", "clipboard"), di("labs", "Lab batches", "flask"), di("combined", "Shared & fixed activities", "share")]),
+      drop("Planning", "clipboard", ["allotments", "labs", "combined", "duties"], [
+        di("allotments", "Class allotment", "clipboard"), di("labs", "Lab batches", "flask"), di("combined", "Shared & fixed activities", "share"),
+        di("duties", "First-year duties (other depts)", "calendar")]),
       link("Timetables", "calendar", t("timetables"), "timetables"),
       link("CIE tests", "clipboard", t("tests"), "tests"),
       link("Import & export", "transfer", t("excel"), "excel"),
@@ -343,6 +344,7 @@ const TERM_NAV = [
   { k: "allotments", l: "Class allotment", i: "clipboard" },
   { k: "labs", l: "Lab batches", i: "flask" },
   { k: "combined", l: "Shared & fixed", i: "share" },
+  { k: "duties", l: "First-year duties", i: "calendar" },
   { g: "Data exchange" },
   { k: "excel", l: "Import & export", i: "transfer" },
 ];
@@ -562,6 +564,7 @@ const TAB_TITLES = Object.fromEntries(TERM_NAV.filter((x) => x.k).map((x) => [x.
 async function loadTerm(id, force = false) {
   if (T && T.id === id && !force) return;
   const r = await api("GET", `/api/terms/${id}`);
+  r.data.duties ||= [];
   T = { id: r.id, name: r.name, revision: r.revision, data: r.data, saved: JSON.stringify(r.data) };
 }
 
@@ -648,6 +651,7 @@ async function tabOverview(body) {
     ["Class allotments", d.allotments.length, "clipboard"],
     ["Lab rotation rows", d.labs.length, "flask"],
     ["Shared & fixed", d.combined.length, "share"],
+    ["First-year duties", (d.duties || []).length, "calendar"],
   ];
   const steps = [
     ["Settings", "Days, periods, breaks, half days", d.settings.days.length > 0, "settings"],
@@ -674,10 +678,10 @@ async function tabOverview(body) {
   };
   const loads = r.loads.filter((l) => l.total > 0).sort((a, b) => b.total - a.total);
   loadBox.replaceChildren(loads.length ? h("div", { class: "tablewrap", style: "max-height:520px" }, h("table", { class: "data" },
-    h("thead", null, h("tr", null, ["Faculty", "Lecture", "Lab", "Shared", "Total", "Limit", ""].map((x, i) => h("th", { class: i && i < 6 ? "num" : "" }, x)))),
+    h("thead", null, h("tr", null, ["Faculty", "Lecture", "Lab", "Shared", "1st yr other depts", "Total", "Limit", ""].map((x, i) => h("th", { class: i && i < 7 ? "num" : "" }, x)))),
     h("tbody", null, loads.map((l) => {
       const lim = limitOf(l.id);
-      return h("tr", null, h("td", null, l.name), h("td", { class: "num" }, l.lecture), h("td", { class: "num" }, l.lab), h("td", { class: "num" }, l.other),
+      return h("tr", null, h("td", null, l.name), h("td", { class: "num" }, l.lecture), h("td", { class: "num" }, l.lab), h("td", { class: "num" }, l.other), h("td", { class: "num" }, l.outside || 0),
         h("td", { class: "num" }, h("b", { class: l.total > lim ? "bad-txt" : "" }, l.total)), h("td", { class: "num" }, lim),
         h("td", null, h("div", { class: "bar" + (l.total > lim ? " over" : "") }, h("div", { style: `width:${Math.min(100, (100 * l.total) / Math.max(1, lim))}%` }))));
     })))) : h("div", { class: "empty-state" }, "No class allotment yet."));
@@ -888,6 +892,21 @@ const COLS = {
       { k: "allow_closed", l: "May use half day", t: "bool" },
     ],
   },
+  duties: {
+    title: "First-year duties (other departments)", prefix: "d",
+    sub: "Classes our faculty take outside this timetable at times fixed by someone else, e.g. Introduction to C for a first-year section of another department, as set by the Vice Principal (Academics). They are never moved: the timetable is planned around them, so the teacher is never given a class at the same time here, and they show in the faculty timetable, workload, “My timetable” and search.",
+    make: () => ({ teachers: [], subject: "", group: "", where: "", kind: "lecture", duration: 1, slots: [], notes: "" }),
+    cols: [
+      { k: "teachers", l: "Faculty", t: "multi", o: opt.teachers },
+      { k: "subject", l: "Subject", t: "text", req: true, w: "170px" },
+      { k: "group", l: "Class (section, branch)", t: "text", w: "170px" },
+      { k: "where", l: "Room", t: "text", w: "110px" },
+      { k: "kind", l: "Type", t: "select", o: () => [["lecture", "Lecture"], ["lab", "Lab"]] },
+      { k: "duration", l: "Periods", t: "int", min: 1 },
+      { k: "slots", l: "Day & period (start)", t: "slots" },
+      { k: "notes", l: "Note", t: "text", w: "150px" },
+    ],
+  },
 };
 
 const tableFilter = {};
@@ -1006,7 +1025,7 @@ async function removeRow(kind, r) {
   const d = T.data;
   const id = r.id;
   let uses = [];
-  if (kind === "teachers") uses = [...d.allotments, ...d.labs, ...d.combined].filter((x) => x.teachers.includes(id));
+  if (kind === "teachers") uses = [...d.allotments, ...d.labs, ...d.combined, ...d.duties].filter((x) => x.teachers.includes(id));
   if (kind === "rooms") uses = [...d.allotments, ...d.labs, ...d.combined].filter((x) => x.rooms.includes(id)).concat(d.sections.filter((s) => s.home_room === id));
   if (kind === "sections") uses = [...d.allotments, ...d.labs].filter((x) => x.section === id).concat(d.combined.filter((c) => c.sections.includes(id)));
   if (kind === "subjects") uses = [...d.allotments, ...d.labs].filter((x) => x.subject === id).concat(d.combined.filter((c) => c.subject === id));
@@ -1015,7 +1034,7 @@ async function removeRow(kind, r) {
     if (!(await confirmBox(`This is used in ${uses.length} place(s). ${what} Continue?`, "Delete", true))) return;
   }
   const strip = (arr) => arr.filter((x) => x !== id);
-  if (kind === "teachers") [...d.allotments, ...d.labs, ...d.combined].forEach((x) => (x.teachers = strip(x.teachers)));
+  if (kind === "teachers") [...d.allotments, ...d.labs, ...d.combined, ...d.duties].forEach((x) => (x.teachers = strip(x.teachers)));
   if (kind === "rooms") {
     [...d.allotments, ...d.labs, ...d.combined].forEach((x) => (x.rooms = strip(x.rooms)));
     d.sections.forEach((s) => s.home_room === id && (s.home_room = null));
@@ -1034,7 +1053,7 @@ async function removeRow(kind, r) {
   const i = arr.indexOf(r);
   if (i >= 0) arr.splice(i, 1);
   markDirty();
-  if (!["allotments", "labs", "combined"].includes(kind)) route();
+  if (!["allotments", "labs", "combined", "duties"].includes(kind)) route();
 }
 
 async function importCatalog({ subjects = false, faculty = false }) {
@@ -1465,10 +1484,10 @@ function workloadTable() {
   const s = TV.summary;
   const st = TV.data.settings;
   return card("Faculty workload", "Periods per week from this timetable (lab hours counted per batch)", h("div", { class: "tablewrap" }, h("table", { class: "data" },
-    h("thead", null, h("tr", null, ["Faculty", "Cadre", "Lecture", "Lab", "Shared", "Total", "Limit", "", ...st.days].map((x, i) => h("th", { class: i >= 2 && i !== 7 ? "num" : "" }, x)))),
+    h("thead", null, h("tr", null, ["Faculty", "Cadre", "Lecture", "Lab", "Shared", "1st yr other depts", "Total", "Limit", "", ...st.days].map((x, i) => h("th", { class: i >= 2 && i !== 8 ? "num" : "" }, x)))),
     h("tbody", null, s.teachers.filter((t) => t.total > 0).sort((a, b) => b.total - a.total).map((t) => h("tr", null,
       h("td", null, h("a", { href: "#", onclick: (e) => { e.preventDefault(); TV.mode = "teacher"; TV.who = t.id; drawTT(); } }, t.name)),
-      h("td", null, t.cadre), h("td", { class: "num" }, t.lecture), h("td", { class: "num" }, t.lab), h("td", { class: "num" }, t.other),
+      h("td", null, t.cadre), h("td", { class: "num" }, t.lecture), h("td", { class: "num" }, t.lab), h("td", { class: "num" }, t.other), h("td", { class: "num" }, t.outside || 0),
       h("td", { class: "num" }, h("b", { class: t.total > t.limit ? "bad-txt" : "" }, t.total)), h("td", { class: "num" }, t.limit),
       h("td", null, h("div", { class: "bar" + (t.total > t.limit ? " over" : "") }, h("div", { style: `width:${Math.min(100, (100 * t.total) / Math.max(1, t.limit))}%` }))),
       t.days.map((x) => h("td", { class: "num " + (x > st.max_teacher_periods_per_day ? "bad-txt" : "") }, x))))))));

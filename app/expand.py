@@ -99,6 +99,23 @@ def lab_groups(data: TermData) -> dict[str, list]:
     return groups
 
 
+def duty_label(d) -> str:
+    """Text shown in grids for an outside duty, e.g. "Intro to C lab · I sem K (E&CE) · MBLH55"."""
+    head = d.subject + (" lab" if d.kind == "lab" and "lab" not in d.subject.lower() else "")
+    return " · ".join(x for x in (head, d.group, d.where) if x)
+
+
+def duty_busy(data: TermData) -> dict[str, set[tuple[int, int]]]:
+    """teacher id -> (day, period) taken by fixed outside duties."""
+    out: dict[str, set[tuple[int, int]]] = {}
+    for d in data.duties:
+        for day, p in d.slots:
+            for q in range(p, p + d.duration):
+                for t in d.teachers:
+                    out.setdefault(t, set()).add((day, q))
+    return out
+
+
 def build_units(data: TermData) -> list[Unit]:
     sections = {s.id: s for s in data.sections}
     units: list[Unit] = []
@@ -284,7 +301,7 @@ def teacher_limit(data: TermData, teacher) -> int:
 
 def teacher_loads(data: TermData) -> dict[str, dict]:
     """Weekly hours each teacher must teach, from the data alone (lab hours per batch)."""
-    loads = {t.id: {"lecture": 0, "lab": 0, "other": 0} for t in data.teachers}
+    loads = {t.id: {"lecture": 0, "lab": 0, "other": 0, "outside": 0} for t in data.teachers}
     for u in build_units(data):
         for part in u.parts:
             for t in part.teachers:
@@ -292,8 +309,12 @@ def teacher_loads(data: TermData) -> dict[str, dict]:
                     continue
                 kind = "lab" if u.src == "lab" else ("other" if u.src == "cb" else "lecture")
                 loads[t][kind] += u.duration * u.count
+    for d in data.duties:  # fixed classes outside this timetable (e.g. first-year sections of other departments)
+        for t in dict.fromkeys(d.teachers):
+            if t in loads:
+                loads[t]["outside"] += d.duration * len(d.slots)
     for t, v in loads.items():
-        v["total"] = v["lecture"] + v["lab"] + v["other"]
+        v["total"] = v["lecture"] + v["lab"] + v["other"] + v["outside"]
     return loads
 
 

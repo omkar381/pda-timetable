@@ -502,10 +502,15 @@ class Engine:
             hours = defaultdict(int)
             for f in self.flats:
                 if tid in f.teachers:
-                    hours["lab" if f.batch is not None else "class"] += f.duration
+                    hours["outside" if f.src == "duty" else "lab" if f.batch is not None else "class"] += f.duration
             t = self.tch[tid]
             limit = t.max_hours if t.max_hours is not None else self.st.cadre_max_hours.get(t.cadre)
-            out.append(card(f"{t.name} — weekly load", [f"Class periods: {hours['class']}", f"Lab periods: {hours['lab']}", f"Total: {hours['class'] + hours['lab']}" + (f" (limit {limit} for {t.cadre})" if limit else "")], "list"))
+            total = hours["class"] + hours["lab"] + hours["outside"]
+            lines = [f"Class periods: {hours['class']}", f"Lab periods: {hours['lab']}"]
+            if hours["outside"]:
+                lines.append(f"First-year classes of other departments: {hours['outside']}")
+            lines.append(f"Total: {total}" + (f" (limit {limit} for {t.cadre})" if limit else ""))
+            out.append(card(f"{t.name} — weekly load", lines, "list"))
 
     def ans_tests(self, a: Ask, out: list):
         if not self.tests:

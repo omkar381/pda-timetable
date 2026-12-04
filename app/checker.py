@@ -14,6 +14,7 @@ from .expand import (
     TimeGrid,
     Unit,
     build_units,
+    duty_label,
     lab_groups,
     requirements,
     teacher_limit,
@@ -81,6 +82,19 @@ class Names:
 # ---------------------------------------------------------------- flattening
 
 
+def duty_flats(data: TermData) -> list[Flat]:
+    """Fixed outside duties as timetable items: they never move, belong to no section of this
+    timetable, and take the teacher's time (so clashes with them are found like any other)."""
+    out: list[Flat] = []
+    for d in data.duties:
+        for i, (day, p) in enumerate(d.slots):
+            out.append(Flat(id=f"duty:{d.id}:{i}", entry=None, row=None, day=day, period=p, duration=d.duration,
+                            sections=[], batch=None, teachers=list(dict.fromkeys(d.teachers)), rooms=[], needs=[],
+                            subject=None, subject_key=f"duty:{d.id}", label=duty_label(d), unit=f"duty:{d.id}",
+                            src="duty", locked=True))
+    return out
+
+
 def entries_to_flats(
     data: TermData, entries: list[Entry], units: Optional[list[Unit]] = None
 ) -> tuple[list[Flat], list[Issue]]:
@@ -136,6 +150,7 @@ def entries_to_flats(
                     locked=e.locked,
                 )
             )
+    flats.extend(duty_flats(data))
     return flats, issues
 
 
@@ -204,6 +219,7 @@ def raw_to_flats(data: TermData, rows: list[RawRow]) -> tuple[list[Flat], list[I
         flats.append(f)
         if r.together:
             merged[(r.together, r.day, r.period, r.duration)] = f
+    flats.extend(duty_flats(data))
     return flats, issues
 
 
@@ -328,7 +344,7 @@ def check_flats(
     # 3. teacher clashes
     for rec in _group_conflicts(tea_occ, lambda _, lst: lst).values():
         what = "; ".join(
-            sorted({f"{x.label} ({', '.join(nm.s(s) for s in x.sections)})" for x in rec["flats"]})
+            sorted({(f"{x.label} ({', '.join(nm.s(s) for s in x.sections)})" if x.sections else x.label) for x in rec["flats"]})
         )
         issues.append(
             Issue(
@@ -754,6 +770,24 @@ def check_data(data: TermData) -> list[Issue]:
         elif h > teacher_limit(data, t):
             warn("teacher_week_limit", f"{nm.t(t.id)} has {h} hours a week (limit {teacher_limit(data, t)} for {t.cadre}).", teacher=t.id)
 
+    for du in data.duties:
+        where = f"First-year duty {du.subject}" + (f" ({du.group})" if du.group else "")
+        if not du.teachers:
+            warn("duty_no_teacher", f"{where} has no teacher.")
+        for t in du.teachers:
+            if t not in teachers:
+                err("bad_ref", f"{where}: a teacher no longer exists.")
+        if not du.slots:
+            warn("duty_no_time", f"{where} has no day and period.")
+        for d, p in du.slots:
+            if d >= grid.D or p >= grid.P or p + du.duration > grid.P:
+                err("bad_slot", f"{where}: {d + 1}/{p + 1} is outside the week grid.")
+                continue
+            for t in du.teachers:
+                tch = teachers.get(t)
+                if tch and any([d, q] in tch.unavailable for q in range(p, p + du.duration)):
+                    warn("duty_unavailable", f"{where}: {nm.t(t)} is marked unavailable at {grid.slot_name(d, p)}.", teacher=t)
+
     for s_id, what in other_dept.items():
         issues.append(Issue("info", "other_dept", f"I sem {nm.s(s_id)}: {', '.join(dict.fromkeys(what))} have no teacher named "
                             "(taught by other departments; only CSE staff are allotted for now).", section=s_id))
@@ -809,12 +843,12 @@ def summarize(data: TermData, flats: list[Flat]) -> dict:
     nm = Names(data)
     teachers = {t.id: t for t in data.teachers}
     load: dict[str, dict] = {
-        t.id: {"lecture": 0, "lab": 0, "other": 0, "days": [0] * grid.D} for t in data.teachers
+        t.id: {"lecture": 0, "lab": 0, "other": 0, "outside": 0, "days": [0] * grid.D} for t in data.teachers
     }
     for f in flats:
         if not (0 <= f.day < grid.D):
             continue
-        kind = "lab" if f.batch is not None or f.src == "lab" else ("other" if f.src == "cb" else "lecture")
+        kind = "outside" if f.src == "duty" else "lab" if f.batch is not None or f.src == "lab" else ("other" if f.src == "cb" else "lecture")
         for t in dict.fromkeys(f.teachers):
             if t in load:
                 load[t][kind] += f.duration
@@ -822,7 +856,7 @@ def summarize(data: TermData, flats: list[Flat]) -> dict:
     teacher_rows = []
     for t in data.teachers:
         v = load[t.id]
-        total = v["lecture"] + v["lab"] + v["other"]
+        total = v["lecture"] + v["lab"] + v["other"] + v["outside"]
         teacher_rows.append(
             {
                 "id": t.id,
@@ -832,6 +866,7 @@ def summarize(data: TermData, flats: list[Flat]) -> dict:
                 "lecture": v["lecture"],
                 "lab": v["lab"],
                 "other": v["other"],
+                "outside": v["outside"],
                 "total": total,
                 "limit": teacher_limit(data, teachers[t.id]),
                 "days": v["days"],

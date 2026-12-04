@@ -268,6 +268,27 @@ class Combined(_Base):
         return _check_slots(v)
 
 
+class Duty(_Base):
+    """A class a teacher takes outside this timetable at a time fixed by someone else, e.g. Introduction to C
+    for a first-year section of another department (set by the Vice Principal). It is never moved: the
+    timetable is planned around it, and it shows on the teacher's own timetable and workload."""
+
+    id: str = Field(default_factory=lambda: new_id("d"))
+    teachers: list[str] = Field(default_factory=list)
+    subject: str = Field(min_length=1, max_length=80)  # e.g. "Introduction to C"
+    group: str = Field("", max_length=80)  # the class, e.g. "I sem K (E&CE)"
+    where: str = Field("", max_length=60)  # room as written on the other timetable, e.g. "MBLH55"
+    kind: Literal["lecture", "lab"] = "lecture"
+    duration: int = Field(1, ge=1, le=8)
+    slots: SlotList = Field(default_factory=list)  # start [day, period] of every session
+    notes: str = ""
+
+    @field_validator("slots")
+    @classmethod
+    def _slots(cls, v: SlotList) -> SlotList:
+        return _check_slots(v)
+
+
 class TermData(_Base):
     settings: Settings = Field(default_factory=Settings)
     rooms: list[Room] = Field(default_factory=list)
@@ -277,6 +298,7 @@ class TermData(_Base):
     allotments: list[Allotment] = Field(default_factory=list)
     labs: list[LabItem] = Field(default_factory=list)
     combined: list[Combined] = Field(default_factory=list)
+    duties: list[Duty] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _unique_ids(self) -> "TermData":
@@ -289,6 +311,7 @@ class TermData(_Base):
             self.allotments,
             self.labs,
             self.combined,
+            self.duties,
         ):
             for item in coll:
                 if item.id in seen:

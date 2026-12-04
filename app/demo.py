@@ -13,6 +13,7 @@ from .catalog import FACULTY
 from .models import (
     Allotment,
     Combined,
+    Duty,
     LabItem,
     Period,
     RawRow,
@@ -120,6 +121,40 @@ FY_LABS = {"PHY-LAB": ("Physics lab (first year)", 36, False), "FY-CLAB": ("C pr
 FY_LECTURES = [("MATHS-I", 3), ("PHY", 3), ("CAED", 2), ("POC", 3), ("SS", 1), ("KAN", 1)]
 FY_LIBRARY = {"1A": 3, "1B": 3, "1C": 4, "1D": 3, "1E": 3}
 ESC_IT = "Neha P/Spoorty/Shivani/Siddaram"  # ESC-I "Essentials of IT" batches B1-B4 (CSE dept)
+
+# CSE staff who teach first-year sections of OTHER departments (Vice Principal's I sem timetable,
+# 07.09.2026). Times are fixed by that timetable, so ours is planned around them.
+# (teacher short, subject, class, room, kind, periods, [(day, period)...], note)  day 0 = Mon, period 0 = I
+FY_DUTIES = [
+    ("Priyadarshini", "Programming in C", "I sem F (ISE)", "FB LH02/03/06", "lecture", 1, [(1, 2), (2, 1), (3, 1)], ""),
+    ("Priyadarshini", "Programming in C lab", "I sem F (ISE)", "First-year C lab", "lab", 2, [(4, 2), (5, 2)], "F2 on Fri, F1 on Sat"),
+    ("Neha P", "IDT lab", "I sem F (ISE)", "FBLH07", "lab", 2, [(0, 5)], ""),
+    ("Priyanka N", "Programming in C lab", "I sem H (AI&ML)", "First-year C lab", "lab", 1, [(3, 4)], "H2; the sheet says 1:15 to 3:15"),
+    ("Priyanka N", "Programming in C lab", "I sem H (AI&ML)", "First-year C lab", "lab", 2, [(4, 5)], "H1"),
+    ("Shridevi", "Programming in C", "I sem I (AI&DS, CSE)", "FB LH07/08", "lecture", 1, [(1, 3), (3, 3), (5, 0)], ""),
+    ("Shridevi", "Programming in C lab", "I sem I (AI&DS, CSE)", "First-year C lab", "lab", 2, [(2, 5), (3, 5)], "I2 on Wed, I1 on Thu"),
+    ("Nagalaxmi", "IDT lab", "I sem I (AI&DS, CSE)", "FBLH08", "lab", 2, [(5, 2)], ""),
+    ("Neha P", "Introduction to C", "I sem J (E&CE)", "MBLH54", "lecture", 1, [(0, 1), (1, 3), (4, 2)], ""),
+    ("Neha P", "Introduction to C lab", "I sem J (E&CE)", "Digital Library", "lab", 2, [(1, 0), (2, 0)], "J2 on Tue, J1 on Wed"),
+    ("Pooja B", "Introduction to C", "I sem K (E&CE)", "MBLH55", "lecture", 1, [(0, 1), (1, 2), (3, 3)], ""),
+    ("Pooja B", "Introduction to C lab", "I sem K (E&CE)", "Digital Library", "lab", 2, [(4, 0), (5, 0)], "K2 on Fri, K1 on Sat"),
+    ("Sushmita", "Introduction to AI", "I sem K (E&CE)", "MBLH55", "lecture", 1, [(0, 3), (3, 2), (5, 3)], ""),
+    ("Sushmita", "Introduction to C", "I sem L (E&CE, EIE, EEE)", "MBLH55/54", "lecture", 1, [(2, 0), (4, 2), (5, 1)], ""),
+    ("Sushmita", "Introduction to C lab", "I sem L (E&CE, EIE, EEE)", "Digital Library", "lab", 2, [(1, 2), (2, 2)], "L2 on Tue, L1 on Wed"),
+    ("Poorvika", "Introduction to C", "I sem M (EEE)", "MB Bosch Centre", "lecture", 1, [(0, 3), (2, 0), (3, 0)], ""),
+    ("Poorvika", "Introduction to C lab", "I sem M (EEE)", "Digital Library", "lab", 2, [(4, 2), (5, 2)], "M2 on Fri, M1 on Sat"),
+    ("Mahananda", "Introduction to C", "I sem N (Civil)", "MBIP01", "lecture", 1, [(1, 2), (3, 2), (5, 0)], ""),
+    ("Mahananda", "Introduction to C lab", "I sem N (Civil)", "Digital Library", "lab", 2, [(0, 0), (3, 0)], "N2 on Mon, N1 on Thu"),
+    ("Priyanka N", "Introduction to C", "I sem O (Civil)", "MB LH54/55", "lecture", 1, [(2, 0), (4, 0), (5, 3)], ""),
+    ("Priyanka N", "Introduction to C lab", "I sem O (Civil)", "Digital Library", "lab", 2, [(0, 2), (3, 2)], "O2 on Mon, O1 on Thu"),
+    ("Rekha Patil", "Introduction to C", "I sem P (Civil, CCT)", "MBIP11", "lecture", 1, [(0, 1), (1, 0), (4, 3)], ""),
+    ("Rekha Patil", "Introduction to C lab", "I sem P (Civil, CCT)", "Digital Library", "lab", 2, [(0, 5), (1, 5)], "P2 on Mon, P1 on Tue"),
+    ("Sharanabasappa", "Introduction to C", "I sem Q (Mech)", "FBLH04", "lecture", 1, [(1, 2), (2, 0), (4, 1)], ""),
+    ("Sharanabasappa", "Introduction to C lab", "I sem Q (Mech)", "Digital Library", "lab", 1, [(3, 4)], "Q2; the sheet says 1:15 to 3:15"),
+    ("Sharanabasappa", "Introduction to C lab", "I sem Q (Mech)", "Digital Library", "lab", 2, [(4, 5)], "Q1"),
+    ("Revati S", "Introduction to C", "I sem R (Mech, IP)", "FBLH04/08", "lecture", 1, [(1, 1), (2, 3), (5, 0)], ""),
+    ("Revati S", "Introduction to C lab", "I sem R (Mech, IP)", "Digital Library", "lab", 2, [(2, 5), (3, 5)], "R2 on Wed, R1 on Thu"),
+]
 
 CADRE = {
     "Professor": ["Rekha Patil", "Sudha", "Chetan K", "Shailaja", "Sayyada"],
@@ -309,9 +344,13 @@ def demo_data() -> TermData:
         combined.append(Combined(id=f"c_lib_{sec.lower()}", name=f"Library {sec}", sections=[secid[sec]], sessions=FY_LIBRARY[sec], max_per_day=2))
         combined.append(Combined(id=f"c_coe_{sec.lower()}", name=f"COE {sec}", sections=[secid[sec]], duration=2, sessions=2))
 
+    duties = [
+        Duty(id=f"d_{i:02d}", teachers=tl(t), subject=s, group=g, where=w, kind=k, duration=n, slots=[list(x) for x in at], notes=note)
+        for i, (t, s, g, w, k, n, at, note) in enumerate(FY_DUTIES, 1)
+    ]
     return TermData(
         settings=settings, rooms=rooms, teachers=teachers, sections=sections, subjects=subjects,
-        allotments=allot, labs=labs, combined=combined,
+        allotments=allot, labs=labs, combined=combined, duties=duties,
     )
 
 

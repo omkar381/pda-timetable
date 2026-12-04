@@ -25,6 +25,7 @@ from .expand import TimeGrid
 from .models import (
     Allotment,
     Combined,
+    Duty,
     LabItem,
     RawRow,
     Room,
@@ -204,6 +205,7 @@ DATA_SHEETS = {
     "Allotments": ["Section", "Subject code", "Teachers", "Kind (lecture/tutorial/practical)", "Times/week", "Periods each", "Room options (blank = any hall)", "Max per day", "Fixed start slots"],
     "Labs": ["Section", "Group", "Subject code", "Teachers", "Lab options (blank = any lab)", "Periods each"],
     "Combined": ["Name", "Subject code", "Sections", "Teachers", "Rooms (all used)", "Extra halls", "Seats per room", "Periods each", "Times/week", "Max per day", "Fixed start slots", "May use half day (yes/no)"],
+    "First-year duties": ["Teachers", "Subject", "Class (section, branch)", "Room", "Kind (lecture/lab)", "Periods each", "Start slots (e.g. Mon P2, Tue P4)", "Note"],
 }
 
 README = [
@@ -216,6 +218,8 @@ README = [
     "  Each block, every batch does a different lab at the same time; over the week",
     "  every batch does every lab once. Example: CN + AIML lab for 5A -> two rows, group A.",
     "Combined: activities shared by several sections at once (electives, projects, NSS, COE).",
+    "First-year duties: classes our faculty take for other departments' first-year sections at times",
+    "  fixed by the Vice Principal's timetable. The timetable is planned around them.",
     "Importing replaces rooms, teachers, sections, subjects, allotments, labs and combined.",
     "Settings (days, periods, breaks, limits) are kept from the app.",
 ]
@@ -269,6 +273,9 @@ def export_data(data: TermData) -> bytes:
             [c.name, subj.get(c.subject, "") if c.subject else "", ", ".join(nm.s(s) for s in c.sections), tl(c.teachers), rl(c.rooms), c.halls,
              c.seats_per_room or "", c.duration, c.sessions, c.max_per_day, format_slots(c.fixed, data), "yes" if c.allow_closed else "no"]
             for c in data.combined
+        ],
+        "First-year duties": [
+            [tl(d.teachers), d.subject, d.group, d.where, d.kind, d.duration, format_slots(d.slots, data), d.notes] for d in data.duties
         ],
     }
     for name, header in DATA_SHEETS.items():
@@ -404,6 +411,29 @@ def import_data(current: TermData, content: bytes) -> TermData:
 
     for i, row in _rows(wb, "Combined"):
         guard("Combined", i, lambda: add_comb(row))
+
+    old_duties: dict[tuple, list[str]] = {}
+    for d in current.duties:
+        old_duties.setdefault((_norm(d.subject), _norm(d.group), d.kind, d.duration), []).append(d.id)
+
+    def add_duty(row):
+        kind = _cell(row[4]).lower() or "lecture"
+        kind = "lab" if kind.startswith("lab") else "lecture"
+        same = old_duties.get((_norm(_cell(row[1])), _norm(_cell(row[2])), kind, _int(row[5], 1)))
+        extra = {"id": same.pop(0)} if same else {}
+        new.duties.append(Duty(**extra, teachers=res.many("teacher", row[0]), subject=_cell(row[1]), group=_cell(row[2]), where=_cell(row[3]),
+                               kind=kind, duration=_int(row[5], 1),
+                               slots=parse_slots(_cell(row[6]), new), notes=_cell(row[7])))
+
+    if "First-year duties" in wb.sheetnames:
+        for i, row in _rows(wb, "First-year duties"):
+            guard("First-year duties", i, lambda: add_duty(row))
+    else:  # an older workbook: keep the duties already in the app (teachers matched by name)
+        new_t = {_norm(t.name): t.id for t in new.teachers}
+        old_name = {t.id: _norm(t.name) for t in current.teachers}
+        for d in current.duties:
+            ids = [new_t[old_name[t]] for t in d.teachers if old_name.get(t) in new_t]
+            new.duties.append(d.model_copy(update={"teachers": ids}))
 
     if not any(n in wb.sheetnames for n in DATA_SHEETS):
         errors.append("No data sheets found. Use the template from 'Download data as Excel'.")

@@ -28,7 +28,7 @@ from typing import Callable, Optional
 from ortools.sat.python import cp_model
 
 from .checker import check_flats, entries_to_flats
-from .expand import TimeGrid, Unit, build_units
+from .expand import TimeGrid, Unit, build_units, duty_busy
 from .models import Entry, TermData
 
 
@@ -92,6 +92,8 @@ class _Model:
         self.halls = [r for r in data.rooms if r.type == "lecture" and r.common]
         self.labs = [r for r in data.rooms if r.type == "lab" and r.common]
         self.teachers = {t.id: t for t in data.teachers}
+        # fixed outside duties (e.g. first-year classes of other departments): those hours are taken
+        self.duty = duty_busy(data)
         self.x: dict[int, dict[tuple[int, int], cp_model.IntVar]] = {}
         self.z: dict[str, dict[str, cp_model.IntVar]] = {}
         self.y: dict[tuple, cp_model.IntVar] = {}
@@ -128,6 +130,9 @@ class _Model:
                 for t in u.teachers:
                     tch = self.teachers.get(t)
                     if tch and any([d, q] in tch.unavailable for q in range(p, p + u.duration)):
+                        ok = False
+                        break
+                    if any((d, q) in self.duty.get(t, ()) for q in range(p, p + u.duration)):
                         ok = False
                         break
                 if ok:
@@ -323,8 +328,10 @@ class _Model:
             if sum(w for _, w in terms) > st.max_section_periods_per_day:
                 m.Add(sum(w * v for v, w in terms) <= st.max_section_periods_per_day)
         for (t, d), terms in tea_day.items():
-            if sum(w for _, w in terms) > st.max_teacher_periods_per_day:
-                m.Add(sum(w * v for v, w in terms) <= st.max_teacher_periods_per_day)
+            outside = sum(1 for dd, _ in self.duty.get(t, ()) if dd == d)  # duty periods count towards the day
+            cap = max(0, st.max_teacher_periods_per_day - outside)
+            if sum(w for _, w in terms) > cap:
+                m.Add(sum(w * v for v, w in terms) <= cap)
 
         if not soft:
             return
@@ -383,9 +390,10 @@ class _Model:
                     for seg in g.segments():
                         for i in range(len(seg) - k):
                             window = [v for q in seg[i : i + k + 1] for v in tea_cover.get((t.id, d, q), [])]
-                            if len(window) > k:
-                                over = m.NewIntVar(0, len(window), "")
-                                m.Add(over >= sum(window) - k)
+                            fixed = sum(1 for q in seg[i : i + k + 1] if (d, q) in self.duty.get(t.id, ()))
+                            if window and len(window) + fixed > k:
+                                over = m.NewIntVar(0, len(window) + fixed, "")
+                                m.Add(over >= sum(window) + fixed - k)
                                 self.obj.append(W.teacher_consecutive * over)
 
         if W.teacher_avoid > 0:
