@@ -72,6 +72,16 @@ SUBJECTS = [
     ("22CS74X", "Professional Elective (GenAI / DL / Blockchain)", "PE", 3, 0, 0),
     ("22CG742", "Deep Learning (CSD elective)", "PE-DL", 3, 0, 0),
     ("22XXOE75X", "Open Elective", "OE", 3, 0, 0),
+    # I sem (CS stream), from the Vice Principal's timetable with effect from 07.09.2026
+    ("CSMAT101", "Calculus and Linear Algebra", "MATHS-I", 3, 0, 2),
+    ("CSPHY102", "Quantum Physics and Applications", "PHY", 3, 0, 2),
+    ("CSCED103", "Computer Aided Engineering Drawing", "CAED", 2, 0, 2),
+    ("KKXXX104X", "Engineering Science Course - I (basket)", "ESC-I", 3, 0, 0),
+    ("CSPOC105", "Programming in C", "POC", 3, 0, 0),
+    ("KKSSC106", "Soft Skills", "SS", 1, 0, 0),
+    ("CSPOCL107", "Programming in C Lab", "POCL", 0, 0, 2),
+    ("KKIDT158", "Innovation and Design Thinking Lab", "IDT", 0, 0, 2),
+    ("KKKSK109", "Samskritika / Balake Kannada", "KAN", 1, 0, 0),
 ]
 
 # Teachers per section (lab teachers are "<SUBJECT>L"), from the 7 Oct 2026 sheet.
@@ -91,6 +101,25 @@ WHO = {
     "7C": dict(BDA="Bhagyashree", EH="Amar C", CC="Sudha", BDAL="Bhagyashree/Surekha", EHL="Amar C/Jyothi"),
     "7D": dict(DJ="Pankaj C", WAS="Pallavi", **{"CC-G": "Priyanka N"}, DJL="Pankaj C/Anuradha K", WASL="Pallavi/Renuka"),
 }
+
+# ---------------------------------------------------------------- I sem
+# First-year sections sit in the First-year Block. Only CSE staff are named for now; Maths, Physics,
+# CAED (Mechanical), Soft Skills and Kannada are taught by other departments and stay blank until
+# those departments are brought in.
+FY = {
+    # section: (home hall, strength, POC + C lab teacher, IDT teacher, roll prefix(es))
+    "1A": ("FBLH01", 64, "Radha B", "Shradha", [("ACS", 64)]),
+    "1B": ("FBLH02", 64, "Revati S", "Mahananda", [("BCS", 64)]),
+    "1C": ("FBLH05", 64, "Jayashree A", "Shivani", [("CCS", 64)]),
+    "1D": ("FBLH03", 64, "Pooja B", "Priyanka N", [("DCS", 64)]),
+    "1E": ("FBLH06", 51, "Mahananda", "Revati S", [("ECG", 42), ("ECS", 9)]),
+}
+FY_HALLS = ["FBLH01", "FBLH02", "FBLH03", "FBLH05", "FBLH06"]
+FY_LABS = {"PHY-LAB": ("Physics lab (first year)", 36, False), "FY-CLAB": ("C programming lab (first year)", 36, False),
+           "MATHS-LAB": ("Maths lab (first year)", 70, False), "CAED-HALL": ("CAED drawing hall (Mechanical)", 70, False)}
+FY_LECTURES = [("MATHS-I", 3), ("PHY", 3), ("CAED", 2), ("POC", 3), ("SS", 1), ("KAN", 1)]
+FY_LIBRARY = {"1A": 3, "1B": 3, "1C": 4, "1D": 3, "1E": 3}
+ESC_IT = "Neha P/Spoorty/Shivani/Siddaram"  # ESC-I "Essentials of IT" batches B1-B4 (CSE dept)
 
 CADRE = {
     "Professor": ["Rekha Patil", "Sudha", "Chetan K", "Shailaja", "Sayyada"],
@@ -188,9 +217,35 @@ def demo_data() -> TermData:
         sections.append(Section(id=f"s_{name.lower()}", name=name, semester=sem, branch=branch, strength=60, batches=2,
                                 test_rooms=[f"r_{h.lower()}" for h in test_halls[name[1]]],
                                 usns=[f"{prefix}{n:03d}" for n in range(first, first + 60)]))
+    rooms += [Room(id=f"r_{h.lower()}", name=h, type="lecture", capacity=72, common=False, notes="First-year Block") for h in FY_HALLS]
+    rooms += [Room(id=f"r_{k.lower().replace('-', '_')}", name=k, type="lab", capacity=cap, common=common, notes=note)
+              for k, (note, cap, common) in FY_LABS.items()]
+    rid = {r.name: r.id for r in rooms}
+    fy_sections = []
+    for name, (home, strength, _poc, _idt, rolls) in FY.items():
+        usns = [f"{p}{n:02d}" for p, cnt in rolls for n in range(1, cnt + 1)]
+        nxt = FY_HALLS[(FY_HALLS.index(home) + 1) % len(FY_HALLS)]
+        fy_sections.append(Section(id=f"s_{name.lower()}", name=name, semester="1", branch="CSD & CSE" if name == "1E" else "CSE",
+                                strength=strength, batches=2, home_room=rid[home], test_rooms=[rid[home], rid[nxt]], usns=usns))
+    sections = fy_sections + sections  # I sem first, as on the printed master
     secid = {s.name: s.id for s in sections}
 
     allot, labs = [], []
+    for sec, (home, _n, poc, idt, _r) in FY.items():
+        s = sec.lower()
+        hall = [rid[home]]
+        for short, n in FY_LECTURES:
+            allot.append(Allotment(id=f"a_{s}_{_slug(short)}", section=secid[sec], subject=sid[short], kind="lecture",
+                                   teachers=tl(poc) if short == "POC" else [], sessions=n, rooms=hall, max_per_day=2 if short == "CAED" else 1))
+        allot += [
+            Allotment(id=f"a_{s}_maths_lab", section=secid[sec], subject=sid["MATHS-I"], kind="practical", duration=2, rooms=[rid["MATHS-LAB"]]),
+            Allotment(id=f"a_{s}_caed_lab", section=secid[sec], subject=sid["CAED"], kind="practical", duration=2, rooms=[rid["CAED-HALL"]]),
+            Allotment(id=f"a_{s}_idt", section=secid[sec], subject=sid["IDT"], kind="practical", duration=2, teachers=tl(idt), rooms=hall),
+        ]
+        labs += [
+            LabItem(id=f"l_{s}_phy", section=secid[sec], group="A", subject=sid["PHY"], rooms=[rid["PHY-LAB"]], duration=2),
+            LabItem(id=f"l_{s}_pocl", section=secid[sec], group="A", subject=sid["POCL"], teachers=tl(poc), rooms=[rid["FY-CLAB"]], duration=2),
+        ]
     for sec in WHO:
         sem = int(sec[0])
         plan = LECTURES.get(sec, LECTURES[sem])
@@ -246,6 +301,13 @@ def demo_data() -> TermData:
     ]
     for sec in ("3A", "3B", "3C", "3D", "3E", "5A", "5B", "5C", "5D", "5E"):
         combined.append(Combined(id=f"c_coe_{sec.lower()}", name=f"COE {sec}", sections=[secid[sec]], duration=2, sessions=2, allow_closed=True))
+    # I sem: the ESC-I basket runs at the same time for every CS-stream section (fixed by the Vice Principal),
+    # plus each section's library hours and Centre of Excellence blocks
+    combined.append(Combined(id="c_esc_1", name="ESC-I basket (I sem)", subject=sid["ESC-I"], sections=[secid[s] for s in FY],
+                             teachers=tl(ESC_IT), sessions=3, fixed=[[0, 4], [1, 4], [2, 4]]))
+    for sec in FY:
+        combined.append(Combined(id=f"c_lib_{sec.lower()}", name=f"Library {sec}", sections=[secid[sec]], sessions=FY_LIBRARY[sec], max_per_day=2))
+        combined.append(Combined(id=f"c_coe_{sec.lower()}", name=f"COE {sec}", sections=[secid[sec]], duration=2, sessions=2))
 
     return TermData(
         settings=settings, rooms=rooms, teachers=teachers, sections=sections, subjects=subjects,
@@ -309,6 +371,62 @@ HANDMADE = {
 }
 
 
+# The Vice Principal's I sem draft (07.09.2026), sections A-E. Tokens: periods:WHAT[@hall]
+# LAB1 = batch 1 Physics lab + batch 2 C lab, LAB2 = the swap; MATHL / CAEDL = Maths lab / CAED lab;
+# hall F01 = FBLH01, "?" = no hall written on the sheet; default = the section's home hall.
+FY_HANDMADE = {
+    "1A": {"Mon": "12:LAB1 3:MATHS-I 4:SS 5:ESC 6:POC 7:LIB", "Tue": "12:LAB2 3:CAED 4:CAED 5:ESC 67:COE",
+           "Wed": "12:MATHL 3:PHY 4:POC 5:ESC", "Thu": "1:PHY 2:MATHS-I 34:CAEDL 5:LIB",
+           "Fri": "1:POC 2:PHY 34:IDT@F01 5:LIB", "Sat": "1:MATHS-I 2:KAN 34:COE"},
+    "1B": {"Mon": "1:MATHS-I 2:PHY 34:IDT@F03 5:ESC 67:COE", "Tue": "1:POC 2:MATHS-I 34:COE 5:ESC 6:LIB 7:LIB",
+           "Wed": "12:LAB1 3:CAED 4:CAED 5:ESC", "Thu": "12:LAB2 3:MATHS-I 4:KAN 5:POC",
+           "Fri": "12:MATHL 3:PHY 4:POC 5:LIB", "Sat": "12:CAEDL 3:PHY 4:SS"},
+    "1C": {"Mon": "12:MATHL 3:PHY@F02 4:POC@F02 5:ESC 6:MATHS-I@F02", "Tue": "1:PHY@F01 2:MATHS-I@F01 3:POC@F02 4:SS@F02 5:ESC",
+           "Wed": "12:CAEDL 3:LIB 4:LIB 5:ESC 67:IDT@F02", "Thu": "1:MATHS-I@F02 2:KAN@F02 3:POC@F01 4:PHY@F01 5:LIB 67:COE",
+           "Fri": "12:LAB1 34:COE 5:LIB", "Sat": "12:LAB2 3:CAED@? 4:CAED@?"},
+    "1D": {"Mon": "1:MATHS-I 2:KAN 34:LAB1 5:ESC", "Tue": "12:COE 34:LAB2 5:ESC 6:LIB 7:LIB",
+           "Wed": "1:POC 2:PHY 34:MATHL 5:ESC", "Thu": "1:MATHS-I 2:POC 34:COE 5:LIB 67:IDT@F03",
+           "Fri": "1:PHY 2:MATHS-I 34:CAEDL 5:POC", "Sat": "1:PHY 2:SS 3:CAED 4:CAED"},
+    "1E": {"Mon": "1:MATHS-I 2:SS 34:CAEDL 5:ESC", "Tue": "1:POC 2:MATHS-I 3:PHY 4:KAN 5:ESC 67:COE",
+           "Wed": "1:POC 2:PHY 34:LAB1 5:ESC", "Thu": "12:COE 34:LAB2 5:LIB",
+           "Fri": "1:PHY 2:MATHS-I 34:MATHL 5:LIB 67:IDT@F06", "Sat": "1:CAED 2:CAED 3:POC 4:LIB"},
+}
+
+
+def _fy_rows(data: TermData, add) -> None:
+    days = data.settings.days
+    tid = {t.short: t.id for t in data.teachers}
+    rid = {r.name: r.id for r in data.rooms}
+    secid = {s.name: s.id for s in data.sections}
+    sid = {s.short: s.id for s in data.subjects}
+    esc_t = [tid[x] for x in ESC_IT.split("/")]
+    for sec, week in FY_HANDMADE.items():
+        home, _n, poc, idt, _r = FY[sec]
+        for day, line in week.items():
+            d = days.index(day)
+            for item in line.split():
+                per, rest = item.split(":", 1)
+                p0, dur = int(per[0]) - 1, len(per)
+                what, _, hall = rest.partition("@")
+                room = [] if hall == "?" else [rid[f"FBLH{hall[1:]}" if hall else home]]
+                base = dict(section=secid[sec], day=d, period=p0, duration=dur)
+                if what in ("LAB1", "LAB2"):
+                    phy_b = 0 if what == "LAB1" else 1
+                    add(**base, subject=f"sub:{sid['PHY']}", batch=phy_b, rooms=[rid["PHY-LAB"]], label=f"PHY-B{phy_b + 1}")
+                    add(**base, subject=f"sub:{sid['POCL']}", batch=1 - phy_b, teachers=[tid[poc]], rooms=[rid["FY-CLAB"]], label=f"POCL-B{2 - phy_b}")
+                elif what == "ESC":
+                    add(**base, subject="cb:c_esc_1", together=f"esc{day}", teachers=esc_t, label="ESC-I")
+                elif what in ("LIB", "COE"):
+                    add(**base, subject=f"cb:c_{'lib' if what == 'LIB' else 'coe'}_{sec.lower()}", label="Library" if what == "LIB" else "COE")
+                elif what == "MATHL":
+                    add(**base, subject=f"sub:{sid['MATHS-I']}", rooms=[rid["MATHS-LAB"]], label="MATHS-I (P)")
+                elif what == "CAEDL":
+                    add(**base, subject=f"sub:{sid['CAED']}", rooms=[rid["CAED-HALL"]], label="CAED (P)")
+                else:
+                    who = poc if what == "POC" else idt if what == "IDT" else ""
+                    add(**base, subject=f"sub:{sid[what]}", teachers=[tid[who]] if who else [], rooms=room, label=what)
+
+
 def demo_raw_rows(data: TermData) -> list[RawRow]:
     days = data.settings.days
     tid = {t.short: t.id for t in data.teachers}
@@ -357,4 +475,5 @@ def demo_raw_rows(data: TermData) -> list[RawRow]:
     for s in ("7A", "7B", "7C", "7D"):
         add(section=secid[s], day=days.index("Sat"), period=0, duration=2, subject="cb:c_proj_7", together="proj", label="Major Project")
         add(section=secid[s], day=days.index("Sat"), period=2, duration=2, subject="cb:c_bluechip_7", together="bc", label="Blue Chip")
+    _fy_rows(data, add)
     return rows

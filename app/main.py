@@ -79,7 +79,7 @@ def warm_up() -> None:
     except Exception:
         pass
 
-VERSION = "2.3.2"
+VERSION = "2.4.0"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
@@ -664,9 +664,9 @@ def get_tt(ttid: int, _: dict = Depends(current_user)):
                         "active": r.active,
                         "pool": r.pool,
                         "options": [x.id for x in (
-                            [h for h in data.rooms if h.type == "lecture"] if r.pool else
+                            [h for h in data.rooms if h.type == "lecture" and h.common] if r.pool else
                             [rooms[c] for c in r.candidates if c in rooms] if r.candidates else
-                            [h for h in data.rooms if h.type == "lab"]
+                            [h for h in data.rooms if h.type == "lab" and h.common]
                         ) if x.capacity >= r.need or (x.shareable and x.type == "lab")],
                     }
                     for r in u.reqs
@@ -859,11 +859,11 @@ def _auto_rooms(data: TermData, unit_info, entry: Entry, day: int, period: int, 
             rooms[i] = None
             continue
         if req.pool:
-            opts = [h.id for h in data.rooms if h.type == "lecture" and h.capacity >= req.need]
+            opts = [h.id for h in data.rooms if h.type == "lecture" and h.common and h.capacity >= req.need]
         elif req.candidates:
             opts = [c for c in req.candidates if c in room_by_id and room_by_id[c].capacity >= req.need]
         else:
-            opts = [h.id for h in data.rooms if h.type == "lab" and h.capacity >= req.need]
+            opts = [h.id for h in data.rooms if h.type == "lab" and h.common and h.capacity >= req.need]
         # rooms shared across sessions (same lab item / allotment) must stay the same for labs
         def free(r):
             return r not in taken and all(r not in busy[(day, q)] for q in range(period, period + unit_info.duration))

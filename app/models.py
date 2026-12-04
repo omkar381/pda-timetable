@@ -13,6 +13,10 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+def is_first_year(semester) -> bool:
+    return str(semester or "").strip() in ("1", "2")
+
+
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:10]}"
 
@@ -101,6 +105,13 @@ class Settings(_Base):
     signatures: list[str] = Field(
         default_factory=lambda: ["Time Table Coordinator", "HOD", "Principal"]
     )
+    # first-year (I / II sem) timetables are made by the Vice Principal (Academics), not the department
+    first_year_signatures: list[str] = Field(
+        default_factory=lambda: ["Vice Principal (Academics)", "Principal"]
+    )
+
+    def signatures_for(self, semester: str = "") -> list[str]:
+        return self.first_year_signatures if is_first_year(semester) and self.first_year_signatures else self.signatures
 
     @field_validator("days")
     @classmethod
@@ -132,6 +143,9 @@ class Room(_Base):
     capacity: int = Field(60, ge=1, le=2000)
     # Only for labs: several batches may sit here together while total students <= capacity.
     shareable: bool = False
+    # False = never picked for "any hall" / "any lab" classes; used only when a class names it
+    # (e.g. the First-year Block halls and the first-year Physics / C labs).
+    common: bool = True
     notes: str = ""
 
 

@@ -197,7 +197,7 @@ class Resolver:
 # --------------------------------------------------------- data workbook
 
 DATA_SHEETS = {
-    "Rooms": ["Name", "Type (lecture/lab)", "Capacity", "Shareable lab (yes/no)", "Notes"],
+    "Rooms": ["Name", "Type (lecture/lab)", "Capacity", "Shareable lab (yes/no)", "Notes", "Common hall (yes/no; no = only when a class names it, e.g. First-year Block)"],
     "Teachers": ["Name", "Short", "Cadre", "Max hours/week", "Unavailable (e.g. Mon P1-P3, Sat)", "Prefer not (same format)", "Notes", "Designation", "Department"],
     "Sections": ["Name", "Semester", "Branch", "Students", "Lab batches", "Home hall", "Blocked periods (e.g. Sat P5-P7)", "IA test halls", "USNs (roll order, comma separated)"],
     "Subjects": ["Code", "Name", "Short", "L", "T", "P"],
@@ -253,7 +253,7 @@ def export_data(data: TermData) -> bytes:
         ws.append([line])
     ws.column_dimensions["A"].width = 100
     sheets = {
-        "Rooms": [[r.name, r.type, r.capacity, "yes" if r.shareable else "no", r.notes] for r in data.rooms],
+        "Rooms": [[r.name, r.type, r.capacity, "yes" if r.shareable else "no", r.notes, "yes" if r.common else "no"] for r in data.rooms],
         "Teachers": [
             [t.name, t.short, t.cadre, "" if t.max_hours is None else t.max_hours, format_slots(t.unavailable, data), format_slots(t.avoid, data), t.notes, t.designation, t.department]
             for t in data.teachers
@@ -318,7 +318,8 @@ def import_data(current: TermData, content: bytes) -> TermData:
 
     def add_room(row):
         name = _cell(row[0])
-        kw = dict(name=name, type=(_cell(row[1]).lower() or "lecture"), capacity=_int(row[2], 60), shareable=_bool(row[3]), notes=_cell(row[4]))
+        kw = dict(name=name, type=(_cell(row[1]).lower() or "lecture"), capacity=_int(row[2], 60), shareable=_bool(row[3]), notes=_cell(row[4]),
+                  common=True if len(row) < 6 or _cell(row[5]) == "" else _bool(row[5]))
         if old_rooms.get(_norm(name)):
             kw["id"] = old_rooms[_norm(name)]
         new.rooms.append(Room(**kw))
@@ -577,8 +578,8 @@ def _header(ws, data: TermData, title: str, first: list[str]) -> int:
     return r + 1
 
 
-def _signatures(ws, data: TermData, row: int):
-    sigs = data.settings.signatures
+def _signatures(ws, data: TermData, row: int, semester: str = ""):
+    sigs = data.settings.signatures_for(semester)
     P = len(data.settings.periods)
     if not sigs:
         return
@@ -618,9 +619,9 @@ def export_timetable(data: TermData, flats: list[Flat], title: str, summary: dic
                 _grid_rows(ws2, rr, [dn], cells.get(d, []), P, 2)
                 ws2.row_dimensions[rr].height = 40
                 rr += 1
-            _signatures(ws2, data, rr)
+            _signatures(ws2, data, rr, ent.get("sem", ""))
 
-    per_entity("section", [{"id": s.id, "name": s.name, "label": f"Section {s.name}"} for s in data.sections], "Sec ")
+    per_entity("section", [{"id": s.id, "name": s.name, "label": f"Section {s.name}", "sem": s.semester} for s in data.sections], "Sec ")
     per_entity("teacher", [{"id": t.id, "name": t.short or t.name, "label": t.name} for t in data.teachers], "T ")
     per_entity("room", [{"id": x.id, "name": x.name, "label": f"Room {x.name}"} for x in data.rooms], "R ")
 

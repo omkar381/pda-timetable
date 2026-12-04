@@ -89,8 +89,8 @@ def _footer(data: TermData, stamp: str):
     return draw
 
 
-def _signatures(data: TermData, width: float):
-    sigs = data.settings.signatures or []
+def _signatures(data: TermData, width: float, semester: str = ""):
+    sigs = data.settings.signatures_for(semester) or []
     if not sigs:
         return Spacer(1, 1)
     cells = [[Paragraph("<br/><br/>" + escape("SIGNATURE OF " + s.upper()), S_SIG) for s in sigs]]
@@ -302,7 +302,8 @@ def entity_pdf(data: TermData, flats: list[Flat], title: str, kind: str) -> byte
                 tt.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, LINE), ("BACKGROUND", (0, 0), (-1, 0), SHADE_HEAD)]))
                 story.append(tt)
         story.append(Spacer(1, 4))
-        story.append(_signatures(data, W))
+        sem = next((s.semester for s in data.sections if s.id == eid), "") if kind == "section" else ""
+        story.append(_signatures(data, W, sem))
         story.append(PageBreak())
     if not story:
         story.append(Paragraph("Nothing to print.", S_LEFT))

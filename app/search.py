@@ -121,7 +121,9 @@ class Engine:
         a.free = has("free", "empty", "vacant", "available", "idle")
         a.who = has("who", "whom", "teacher", "faculty", "staff")
         a.when = has("when", "timing", "timings", "slots", "schedule", "days")
-        a.test = has("ia", "cie", "test", "tests", "exam", "exams", "invigilation", "duty", "duties")
+        # "IA" alone means the IA test; "I A", "1A" or "IA section" mean first-year section A
+        ia_section = bool(re.search(r"\bia\s+sec(?:tion)?\b", t))
+        a.test = has("cie", "test", "tests", "exam", "exams", "invigilation", "duty", "duties") or (has("ia") and not ia_section)
         a.load = has("load", "workload", "hours")
         a.want_lab = has("lab", "labs", "laboratory", "laboratories")
         a.want_hall = has("hall", "halls", "room", "rooms", "classroom", "classrooms", "lh")
@@ -136,6 +138,8 @@ class Engine:
             num, let = int(m.group(1)), m.group(2).lower()
             rom = ROMAN.get(num, "").lower()
             pat = rf"\b(?:{num}|{rom})\s*-?\s*{let}\b" if rom else rf"\b{num}\s*-?\s*{let}\b"
+            if num == 1:  # "IA" is the IA test: first-year section A must be "1A", "I A", "I-A" or "IA section"
+                pat = rf"\b(?:1\s*-?\s*{let}|i\s*[- ]\s*{let}|i{let}\s+sec(?:tion)?)\b"
             if re.search(pat, t):
                 a.sections.append(s.id)
         # whole semester: "III sem", "5th sem", "VII semester"
@@ -153,6 +157,8 @@ class Engine:
             if m:
                 pre, num = m.group(1).lower(), m.group(2)
                 pats = [rf"\b{pre}\s*-?\s*{num}\b"]
+                if pre.startswith("fb") and len(pre) > 2:  # First-year Block: "FB LH01", "fb lh 1"
+                    pats.append(rf"\bfb\s*-?\s*{pre[2:]}\s*-?\s*0*{int(num)}\b")
                 if r.type == "lab":
                     pats.append(rf"\blab\s*-?\s*{num}\b")
                 if any(re.search(p, t) for p in pats):
@@ -451,7 +457,7 @@ class Engine:
                     free = [p for p in range(self.P) if p not in busy and not self.closed(day, p)]
                     out.append(card(f"{self.rname(rid)} — free on {self.dname(day)}", [", ".join(f"P{self.st.periods[p].label}" for p in free) or "Busy all day."], "free"))
                 return
-            if day is None:
+            if day is None or a.period is None:
                 out.append(card("Which day and period?", ["Add a time, e.g. “free halls now”, “free labs Friday P5”, “is LH22 free Thursday period 3”."], "info"))
                 return
         rooms = [self.room[r] for r in a.rooms] if a.rooms else [r for r in self.d.rooms if (r.type == "lab") == a.want_lab or (not a.want_lab and not a.want_hall)]

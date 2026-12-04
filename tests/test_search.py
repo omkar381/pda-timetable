@@ -79,3 +79,12 @@ def test_search_api_open_to_all_roles():
     assert r.status_code == 200, r.text
     j = r.json()
     assert j["timetable"] and "OOPS" in text(j)
+
+
+def test_first_year_sections_and_ia_wording(eng):
+    assert ask(eng, "1A now", day=0, minute=9 * 60 + 30)["understood"][0] == "Section IA"
+    assert ask(eng, "I A Monday", day=0)["understood"][0] == "Section IA"
+    r = ask(eng, "IA test VA")
+    assert "Section VA" in r["understood"] and "IA" not in " ".join(r["understood"]).replace("VA", "")
+    assert "FBLH01" in text(ask(eng, "FB LH01 free Tuesday", day=1))
+    assert "Jayashree" in text(ask(eng, "who teaches POC in 1C"))

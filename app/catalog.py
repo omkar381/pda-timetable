@@ -239,6 +239,10 @@ FACULTY: list[tuple[str, str, str, str, str]] = [
     ("Prof. Shradha K", "Shradha", "Assistant Professor", "Assistant Professor", "CSE"),
     ("Prof. Rajeshwari", "Rajeshwari", "Assistant Professor", "Assistant Professor", "CSE"),
     ("Prof. Prashant", "Prashant", "Assistant Professor", "Assistant Professor", "CSE"),
+    # on the I sem 2026-27 timetable (Programming in C, IDT, ESC-I Essentials of IT)
+    ("Prof. Revati Soma", "Revati S", "Assistant Professor", "Assistant Professor", "CSE"),
+    ("Prof. Mahananda H", "Mahananda", "Assistant Professor", "Assistant Professor", "CSE"),
+    ("Prof. Siddaram S", "Siddaram", "Assistant Professor", "Assistant Professor", "CSE"),
     ("Dr. Afiya", "Afiya", "Assistant Professor", "Assistant Professor", "Other department (EVS)"),
     ("Prof. Pawadshetty", "Pawadshetty", "Assistant Professor", "Assistant Professor", "Other department (EVS)"),
     ("Dr. Gopichand", "Gopichand", "Assistant Professor", "Assistant Professor", "Mathematics"),

@@ -16,6 +16,16 @@ It handles the hard parts of a real engineering-college timetable:
   as few classes as possible, and lists exactly what moved.
 - **Checking a hand-made timetable.** Upload it from Excel and every rule is checked.
 
+## New in version 2.4 — I to IV year in one timetable
+
+- **First year (I sem) is scheduled together with II–IV year** in one clash-free timetable, so a CSE teacher who also teaches a first-year class (Programming in C, C lab, IDT, ESC-I Essentials of IT) is never put in two places.
+- **First-year rules from the Vice Principal's timetable**: sections sit in the First-year Block (FB LH01…), Physics lab and C lab run together and swap batches, Maths lab and CAED lab as whole-section blocks, Library and Centre of Excellence hours, and the **ESC-I basket fixed at the same time for every section** (Mon–Wed, period V).
+- **Rooms can be kept for some classes only**: untick *Common* on a room (e.g. the First-year Block halls and labs) and it is used only by classes that name it; II–IV year classes never take those halls.
+- **Only CSE staff are named for now**: Maths, Physics, CAED, Soft Skills and Kannada are taught by other departments and show as one note per section instead of many warnings.
+- **I sem pages are signed by the Vice Principal (Academics) and the Principal** (Settings → First-year signature lines).
+- The demo term carries the real I sem draft (sections A–E). Checking it against the department timetable finds a genuine clash: Prof. Shivani has the 5D AIML lab and the 1C IDT lab at the same time on Wednesday, periods VI–VII.
+- Search understands first-year sections ("1A now", "I A Monday", "IA section") and FB halls ("FB LH01 free Tuesday"); "IA test" still means the IA test.
+
 ## New in version 2.3
 
 - **Ask the timetable** — a search box in the menu bar (press **/** to jump to it) that answers plain questions from the
@@ -44,7 +54,7 @@ It handles the hard parts of a real engineering-college timetable:
 
 ## New in version 2.1
 
-- **Installable Windows application** (`PDA-Timetable-Setup-2.3.2.exe`):
+- **Installable Windows application** (`PDA-Timetable-Setup-2.4.0.exe`):
   - Works with **no internet**.
   - Opens in its own window with the college emblem.
   - Keeps all data on the computer in `%LOCALAPPDATA%\PDA Timetable\data`.
@@ -69,7 +79,7 @@ These accounts are created only on a new, empty installation. On a public server
 
 ## Install on a college PC (offline)
 
-1. Run **`PDA-Timetable-Setup-2.3.2.exe`**. It installs for the current user, so no administrator rights are needed.
+1. Run **`PDA-Timetable-Setup-2.4.0.exe`**. It installs for the current user, so no administrator rights are needed.
 2. Open **PDA Timetable** from the Start menu or the desktop shortcut.
 3. Log in with one of the accounts above.
 

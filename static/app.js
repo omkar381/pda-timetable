@@ -726,7 +726,8 @@ function tabSettings(body) {
       fld("Affiliation line", text(st, "affiliation", "(An Autonomous Institution affiliated to VTU)")),
       fld("Department", text(st, "department", "Department of Computer Science and Engineering")),
       fld("Term label", text(st, "term_label", "Odd Semester 2026-27"), "Printed as “Final Time Table Odd Semester 2026-27”"),
-      fld("Signature lines", h("input", { type: "text", value: st.signatures.join(", "), disabled: ro, onchange: (e) => { st.signatures = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); markDirty(); } }), "Comma separated, e.g. Time Table Coordinator, HOD, Principal"))),
+      fld("Signature lines", h("input", { type: "text", value: st.signatures.join(", "), disabled: ro, onchange: (e) => { st.signatures = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); markDirty(); } }), "Comma separated, e.g. Time Table Coordinator, HOD, Principal"),
+      fld("First-year signature lines", h("input", { type: "text", value: (st.first_year_signatures || []).join(", "), disabled: ro, onchange: (e) => { st.first_year_signatures = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); markDirty(); } }), "Used on I and II sem section timetables, e.g. Vice Principal (Academics), Principal"))),
     card("Working week", "Days and periods of the college day", h("div", { class: "card-b" },
       h("div", { style: "max-width:520px;margin-bottom:14px" }, fld("Working days", h("input", { type: "text", value: st.days.join(", "), disabled: ro, onchange: (e) => { st.days = e.target.value.split(",").map((x) => x.trim()).filter(Boolean); markDirty(); route(); } }), "Comma separated. Changing days or periods can invalidate existing timetables.")),
       h("div", { class: "tablewrap" }, h("table", { class: "data edit", style: "max-width:820px" }, h("thead", null, h("tr", null, ["#", "Label", "Starts", "Ends", "After this period", ""].map((x) => h("th", null, x)))), perBody)),
@@ -791,13 +792,14 @@ const opt = {
 
 const COLS = {
   rooms: {
-    title: "Rooms & labs", prefix: "r", sub: "Lecture halls and laboratories with seating capacity. A “shareable” lab can hold more than one batch at a time while the total fits.",
-    make: () => ({ name: "", type: "lecture", capacity: 60, shareable: false, notes: "" }),
+    title: "Rooms & labs", prefix: "r", sub: "Lecture halls and laboratories with seating capacity. A “shareable” lab can hold more than one batch at a time while the total fits. Untick “Common” for rooms only some classes may use (e.g. the First-year Block): they are used only where a class names them.",
+    make: () => ({ name: "", type: "lecture", capacity: 60, shareable: false, common: true, notes: "" }),
     cols: [
       { k: "name", l: "Name", t: "text", req: true, w: "110px" },
       { k: "type", l: "Type", t: "select", o: () => [["lecture", "Lecture hall"], ["lab", "Laboratory"]] },
       { k: "capacity", l: "Seats", t: "int", min: 1 },
       { k: "shareable", l: "Shareable lab", t: "bool" },
+      { k: "common", l: "Common", t: "bool" },
       { k: "notes", l: "Description (printed in the lab note)", t: "text" },
     ],
   },
@@ -1433,7 +1435,7 @@ function drawContent(box) {
     );
   } else if (["section", "teacher", "room"].includes(TV.mode)) {
     const label = TV.mode === "section" ? `Section ${TV.nm.section[TV.who]}` : TV.mode === "teacher" ? TV.nm.teacherFull[TV.who] : `Room ${TV.nm.room[TV.who]}`;
-    box.append(h("div", { class: "ttwrap" }, printHeader(st, `${title} — ${label}`), entityGrid(st, flats, TV.mode, TV.who, TV.nm, gridOpts()), signatures(st)));
+    box.append(h("div", { class: "ttwrap" }, printHeader(st, `${title} — ${label}`), entityGrid(st, flats, TV.mode, TV.who, TV.nm, gridOpts()), signatures(st, TV.mode === "section" ? data.sections.find((s) => s.id === TV.who)?.semester : "")));
     const mine = TV.issues.filter((i) => i[TV.mode] === TV.who || i.flats.some((f) => flats.find((x) => x.id === f && (x.sections.includes(TV.who) || x.teachers.includes(TV.who) || x.rooms.includes(TV.who)))));
     if (mine.length) box.append(h("div", { style: "margin-top:16px" }, card("Issues here", null, h("div", { class: "card-b" }, issueList(mine, gotoIssue)))));
   } else if (TV.mode === "problems") {

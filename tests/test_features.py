@@ -66,7 +66,7 @@ def test_college_matrix_matches_handmade_layout():
     assert kinds.count("lunch") == 1 and kinds.index("lunch") == 4  # after period IV
     mon = m["days"][0]
     labels = [r["label"] for r in mon["rows"]]
-    assert labels[:3] == ["IIIA", "IIIB", "IIIC"] and labels[-1] == "VIID"
+    assert labels[:6] == ["IA", "IB", "IC", "ID", "IE", "IIIA"] and labels[-1] == "VIID"  # I sem first
     texts = [c["text"] for r in mon["rows"] for c in r["cells"]]
     assert "OS(LH20)" in texts
     assert any(t.startswith("DSL C1-(L6)") and "CP C2-(L5)" in t for t in texts)

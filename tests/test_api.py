@@ -50,7 +50,7 @@ def test_csrf_header_required(c):
 def test_full_flow(c):
     tid = c.post("/api/terms/demo", headers=H).json()["id"]
     term = c.get(f"/api/terms/{tid}").json()
-    assert len(term["data"]["sections"]) == 14
+    assert len(term["data"]["sections"]) == 19
 
     chk = c.get(f"/api/terms/{tid}/check").json()
     assert chk["counts"]["error"] == 0

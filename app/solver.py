@@ -89,8 +89,8 @@ class _Model:
         self.explicit_halls = explicit_halls
         self.messages: list[str] = []
         self.rooms = {r.id: r for r in data.rooms}
-        self.halls = [r for r in data.rooms if r.type == "lecture"]
-        self.labs = [r for r in data.rooms if r.type == "lab"]
+        self.halls = [r for r in data.rooms if r.type == "lecture" and r.common]
+        self.labs = [r for r in data.rooms if r.type == "lab" and r.common]
         self.teachers = {t.id: t for t in data.teachers}
         self.x: dict[int, dict[tuple[int, int], cp_model.IntVar]] = {}
         self.z: dict[str, dict[str, cp_model.IntVar]] = {}
@@ -439,7 +439,7 @@ class _Model:
 def _assign_halls(data: TermData, units: list[Unit], entries: list[Entry], reference: list[Entry], locked: list[Entry]) -> bool:
     """Fill pool hall requirements in place. Returns False if some day fails."""
     g = TimeGrid(data)
-    halls = [r for r in data.rooms if r.type == "lecture"]
+    halls = [r for r in data.rooms if r.type == "lecture" and r.common]
     umap = {u.key: u for u in units}
     sections = {s.id: s for s in data.sections}
     W = data.settings.weights

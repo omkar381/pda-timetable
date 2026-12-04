@@ -19,7 +19,7 @@ from .expand import (
     teacher_limit,
     teacher_loads,
 )
-from .models import Entry, RawRow, TermData
+from .models import is_first_year, Entry, RawRow, TermData
 
 
 @dataclass
@@ -543,6 +543,9 @@ def check_data(data: TermData) -> list[Issue]:
     def err(code, msg, **kw):
         issues.append(Issue("error", code, msg, **kw))
 
+    # first-year classes taught by other departments (Maths, Physics, ...) may have no teacher named yet
+    other_dept: dict[str, list[str]] = defaultdict(list)
+
     def warn(code, msg, **kw):
         issues.append(Issue("warning", code, msg, **kw))
 
@@ -569,7 +572,7 @@ def check_data(data: TermData) -> list[Issue]:
         if n > 1:
             err("duplicate", f"Teacher short name '{k}' is used {n} times.")
 
-    lecture_halls = [r for r in data.rooms if r.type == "lecture"]
+    lecture_halls = [r for r in data.rooms if r.type == "lecture" and r.common]
     labs = [r for r in data.rooms if r.type == "lab"]
 
     for t in data.teachers:
@@ -641,7 +644,9 @@ def check_data(data: TermData) -> list[Issue]:
             err("bad_ref", f"{where}: section or subject no longer exists.")
             continue
         check_teachers(where, a.teachers, sec.id)
-        if not a.teachers:
+        if not a.teachers and is_first_year(sec.semester):
+            other_dept[sec.id].append(sub.short or sub.code)
+        elif not a.teachers:
             warn("no_teacher", f"{where} ({a.kind}) has no teacher.", section=sec.id)
         check_time(where, a.duration, a.sessions, a.max_per_day, a.fixed, sec.id, a.teachers)
         if a.rooms:
@@ -670,7 +675,9 @@ def check_data(data: TermData) -> list[Issue]:
             if not sub:
                 err("bad_ref", f"{where}: a subject no longer exists.", section=sec.id)
             check_teachers(where, it.teachers, sec.id)
-            if not it.teachers:
+            if not it.teachers and is_first_year(sec.semester):
+                other_dept[sec.id].append(f"{sub.short or sub.code if sub else '?'} lab")
+            elif not it.teachers:
                 warn("no_teacher", f"{where}: {sub.code if sub else '?'} lab has no teacher.", section=sec.id)
             opts = [rooms[r] for r in it.rooms if r in rooms] if it.rooms else labs
             if it.rooms and len(opts) != len(it.rooms):
@@ -747,13 +754,17 @@ def check_data(data: TermData) -> list[Issue]:
         elif h > teacher_limit(data, t):
             warn("teacher_week_limit", f"{nm.t(t.id)} has {h} hours a week (limit {teacher_limit(data, t)} for {t.cadre}).", teacher=t.id)
 
+    for s_id, what in other_dept.items():
+        issues.append(Issue("info", "other_dept", f"I sem {nm.s(s_id)}: {', '.join(dict.fromkeys(what))} have no teacher named "
+                            "(taught by other departments; only CSE staff are allotted for now).", section=s_id))
+
     # lecture hall demand
     pool = sum(u.duration * u.count for u in units for r in u.reqs if r.pool and r.active)
     explicit_lec = sum(
         u.duration * u.count
         for u in units
         for r in u.reqs
-        if not r.pool and r.active and len(r.candidates) == 1 and r.candidates[0] in rooms and rooms[r.candidates[0]].type == "lecture"
+        if not r.pool and r.active and len(r.candidates) == 1 and r.candidates[0] in rooms and rooms[r.candidates[0]].type == "lecture" and rooms[r.candidates[0]].common
     )
     cap = len(lecture_halls) * grid.D * grid.P
     if pool + explicit_lec > cap:

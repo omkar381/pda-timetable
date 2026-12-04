@@ -214,8 +214,10 @@ export function printHeader(settings, title) {
   );
 }
 
-export function signatures(settings) {
-  return h("div", { class: "sigs" }, (settings.signatures || []).map((s) => h("div", null, h("div", { class: "line" }), "Signature of " + s)));
+export function signatures(settings, semester = "") {
+  const first = ["1", "2"].includes(String(semester || "").trim()) && (settings.first_year_signatures || []).length;
+  const list = first ? settings.first_year_signatures : settings.signatures || [];
+  return h("div", { class: "sigs" }, list.map((s) => h("div", null, h("div", { class: "line" }), "Signature of " + s)));
 }
 
 // The department's own printed layout: day blocks, sections grouped by semester, lunch column.
