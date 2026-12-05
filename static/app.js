@@ -1,5 +1,6 @@
 import { h, names, entityGrid, collegeGrid, printHeader, signatures } from "./grid.js";
 import { icon } from "./icons.js";
+import * as LV from "./leave.js";
 
 /* ====================================================================== basics */
 const $main = document.getElementById("main");
@@ -184,7 +185,8 @@ function pickFile(accept) {
 const uid = (p) => `${p}_${Math.random().toString(16).slice(2, 12)}`;
 const canEdit = () => ME && ["editor", "admin", "superadmin"].includes(ME.role);
 const isAdmin = () => ME && ["admin", "superadmin"].includes(ME.role);
-const ROLE_LABEL = { superadmin: "Super admin", admin: "Admin (HOD)", editor: "Editor", viewer: "Viewer", faculty: "Faculty" };
+const ROLE_LABEL = { superadmin: "Super admin", admin: "Admin (HOD)", principal: "Principal", editor: "Editor", viewer: "Viewer", faculty: "Faculty" };
+const isLeaveOffice = () => ME && ["admin", "superadmin", "principal"].includes(ME.role);
 const isFaculty = () => ME && ME.role === "faculty";
 const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
 const slotName = (st, d, p) => `${st.days[d] ?? "?"} · P${st.periods[p]?.label ?? p + 1}`;
@@ -233,6 +235,14 @@ function menu(anchorBtn, items) {
   return wrap;
 }
 
+LV.init({ api, toast, guarded, modal, confirmBox, prompt, download, btn, pageHead, card, callout, badge, menu, fmtTime, authHeaders,
+  apiBase: API_BASE, me: () => ME, setNav: (k) => { NAV = k; }, renderSide: () => renderSide(), setCrumbs: (x) => setCrumbs(x), main: $main });
+
+// Installable app (PWA): the faculty can add it to the phone's home screen.
+if ("serviceWorker" in navigator && !API_BASE && (location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname))) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
+
 /* ====================================================================== shell */
 const isDirty = () => T && JSON.stringify(T.data) !== T.saved;
 window.addEventListener("beforeunload", (e) => {
@@ -276,7 +286,7 @@ function renderBrand() {
       h("span", { class: "soc" }, "Hyderabad Karnataka Education Society's"),
       h("span", { class: "name" }, "Poojya Doddappa Appa College of Engineering, Kalaburagi"),
       h("span", { class: "app" }, h("b", null, "Timetable Management System"), "  ·  Department of Computer Science & Engineering [CSE & CSD]")),
-    h("div", { class: "right" }, h("div", { class: "meta" }, h("div", null, today), ME ? h("div", null, "User: ", h("b", null, ME.username), ` (${ME.role})`) : null), userMenu),
+    h("div", { class: "right" }, h("div", { class: "meta" }, h("div", null, today), ME ? h("div", null, "User: ", h("b", null, ME.username), ` (${ME.role})`) : null), ME && !ME.must_change ? LV.bell() : null, userMenu),
   );
 }
 
@@ -304,7 +314,7 @@ function renderSide() {
   const t = CTX ? (k) => `#/term/${CTX.termId}/${k}` : null;
   const di = (k, label, ic) => h("a", { href: t(k), class: NAV === k ? "on" : "" }, icon(ic, 15), label);
   if (isFaculty()) {
-    $menu.replaceChildren(link("My timetable", "calendar", "#/", "my"), link("My account", "user", "#/account", "account"), h("span", { class: "spacer" }), searchBox());
+    $menu.replaceChildren(link("My timetable", "calendar", "#/", "my"), link("Take a leave", "calX", "#/leave", "leave"), link("My account", "user", "#/account", "account"), h("span", { class: "spacer" }), searchBox());
     return;
   }
   const items = [link("Home", "home", "#/", "home")];
@@ -322,6 +332,7 @@ function renderSide() {
       link("Import & export", "transfer", t("excel"), "excel"),
     );
   }
+  if (isLeaveOffice()) items.push(drop("Leave", "calX", ["leave", "leave-cal", "leave-bal", "leave-rep", "leave-apply", "leave-pol"], LV.menuItems(NAV)));
   if (isAdmin()) items.push(drop("Administration", "shield", ["users"], [h("a", { href: "#/users", class: NAV === "users" ? "on" : "" }, icon("users", 15), "Users & activity log")]));
   items.push(h("span", { class: "spacer" }), searchBox());
   if (CTX) items.push(h("div", { class: "termtag" }, "Term:", h("b", { title: CTX.termName }, CTX.termName), h("a", { href: "#/" }, "change")));
@@ -367,6 +378,7 @@ async function route() {
     }
   }
   const parts = (location.hash || "#/").slice(2).split("/");
+  LV.bump(); // a slow leave page never paints over the page opened after it
   document.body.classList.toggle("bare", !ME);
   renderFoot();
   if (!ME) return viewLogin();
@@ -375,12 +387,14 @@ async function route() {
     if (isFaculty()) {
       CTX = null;
       if (parts[0] === "account") return viewAccount();
+      if (parts[0] === "leave") return await LV.route(parts);
       return await viewMy();
     }
     if (parts[0] === "test") return await viewTest(+parts[1]);
     if (parts[0] === "term") return await viewTerm(+parts[1], parts[2] || "overview");
     if (parts[0] === "tt") return await viewTT(+parts[1]);
     CTX = null;
+    if (parts[0] === "leave") return await LV.route(parts);
     if (parts[0] === "users") return await viewUsers();
     if (parts[0] === "account") return viewAccount();
     if (parts[0] === "login") {
@@ -809,12 +823,13 @@ const COLS = {
   },
   teachers: {
     title: "Faculty", prefix: "t", sub: "Teaching faculty and lab staff. The short name is what appears in the timetable grid. “Unavailable” is a hard rule; “Prefer not” is a wish.",
-    make: () => ({ name: "", short: "", cadre: "Assistant Professor", designation: "", department: "CSE", max_hours: null, unavailable: [], avoid: [], notes: "" }),
+    make: () => ({ name: "", short: "", cadre: "Assistant Professor", designation: "", department: "CSE", emp_id: "", max_hours: null, unavailable: [], avoid: [], notes: "" }),
     cols: [
       { k: "name", l: "Full name", t: "text", req: true, w: "190px" },
       { k: "short", l: "Short name", t: "text", w: "110px" },
       { k: "designation", l: "Designation", t: "text", w: "150px" },
       { k: "department", l: "Department", t: "text", w: "110px" },
+      { k: "emp_id", l: "Employee ID", t: "text", w: "90px" },
       { k: "cadre", l: "Workload cadre", t: "select", o: opt.cadres },
       { k: "max_hours", l: "Max h/week", t: "int", optional: true, min: 0 },
       { k: "unavailable", l: "Unavailable", t: "slots" },
@@ -1703,7 +1718,7 @@ async function viewUsers() {
   setCrumbs([{ label: "Administration" }, { label: "Users & activity log" }]);
   const users = await api("GET", "/api/users");
   const su = ME.role === "superadmin";
-  const assignable = su ? ["viewer", "editor", "admin", "superadmin"] : ["viewer", "editor"];
+  const assignable = su ? ["viewer", "editor", "principal", "admin", "superadmin"] : ["viewer", "editor"];
   const uname = h("input", { type: "text", placeholder: "username" });
   const pw = h("input", { type: "password", placeholder: "at least 8 characters" });
   const role = h("select", null, assignable.map((r) => h("option", { value: r, selected: r === "editor" }, ROLE_LABEL[r])));
@@ -1718,7 +1733,7 @@ async function viewUsers() {
       : badge(ROLE_LABEL[u.role] || u.role, u.role === "superadmin" ? "brand" : u.role === "admin" ? "info" : "neutral");
     return h("tr", null,
       h("td", null, h("b", null, u.username), self ? h("span", { class: "muted small" }, "  (you)") : null, u.must_change ? h("div", { class: "muted small" }, "first password not changed yet") : null),
-      h("td", null, roleCell, u.teacher ? h("div", { class: "muted small" }, u.teacher) : null),
+      h("td", null, roleCell, u.teacher ? h("div", { class: "muted small" }, u.teacher) : null, LV.hodDepartmentsCell(u, viewUsers)),
       h("td", null, fmtTime(u.created_at)),
       h("td", null, h("div", { class: "row end" },
         manage ? btn("Change username", null, async () => { const n = await prompt("Change username", `New username for ${u.username}`, u.username); if (n && n !== u.username) guarded(async () => { await api("PATCH", `/api/users/${u.id}`, { username: n }); toast("Username changed."); viewUsers(); }); }, "sm") : null,
@@ -1738,9 +1753,10 @@ async function viewUsers() {
         h("table", { class: "data" }, h("tbody", null,
           h("tr", null, h("td", null, h("b", null, "Super admin")), h("td", { class: "small" }, "Everything, including HOD account and password")),
           h("tr", null, h("td", null, h("b", null, "Admin (HOD)")), h("td", { class: "small" }, "Approves Final timetables, manages editors and viewers, deletes terms")),
+          h("tr", null, h("td", null, h("b", null, "Principal")), h("td", { class: "small" }, "Approves leave that needs the principal; leave reports; views timetables")),
           h("tr", null, h("td", null, h("b", null, "Editor")), h("td", { class: "small" }, "Prepares master data and timetables")),
           h("tr", null, h("td", null, h("b", null, "Viewer")), h("td", { class: "small" }, "Views, prints and downloads")),
-          h("tr", null, h("td", null, h("b", null, "Faculty")), h("td", { class: "small" }, "Sees only their own timetable and IA test duties")))))),
+          h("tr", null, h("td", null, h("b", null, "Faculty")), h("td", { class: "small" }, "Sees only their own timetable, IA test duties and leave")))))),
       card("User accounts", `${users.length} account(s)`, h("div", { class: "tablewrap" }, h("table", { class: "data" },
         h("thead", null, h("tr", null, ["Username", "Role", "Created", "Actions"].map((x) => h("th", null, x)))), h("tbody", null, rows))))),
     card("Faculty logins", "Every faculty member gets a view-only login to see their own timetable and IA test duties", facultyLogins()),
@@ -2063,6 +2079,7 @@ async function viewMy() {
   $main.replaceChildren(
     pageHead(`Welcome, ${r.teacher.name}`, `${r.teacher.designation || "Faculty"} · ${r.term.name}${r.timetable ? ` · ${r.timetable.name} (${r.timetable.status === "final" ? "approved by HOD" : "published"})` : ""}`,
       [btn("Print my timetable", "printer", () => { document.body.classList.add("faculty-print"); window.print(); document.body.classList.remove("faculty-print"); })]),
+    LV.summaryCard(),
     h("div", { class: "grid2" },
       card(`Today — ${now.toLocaleDateString("en-IN", { weekday: "long", day: "2-digit", month: "long" })}`, di < 0 ? "No classes on this day" : `${todayRows.length} class(es)`,
         todayRows.length ? h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", null, h("tr", null, ["Period", "Class", "Section", "Room", ""].map((x) => h("th", null, x)))), h("tbody", null, todayRows)))

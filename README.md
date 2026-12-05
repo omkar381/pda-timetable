@@ -16,6 +16,37 @@ It handles the hard parts of a real engineering-college timetable:
   as few classes as possible, and lists exactly what moved.
 - **Checking a hand-made timetable.** Upload it from Excel and every rule is checked.
 
+## New in version 2.5 — Teacher leave management
+
+**The leave rules are not verified yet.** HKE Society / PDA College publish no service rules or leave rules online (checked 5 Dec 2026).
+So every leave type starts **closed and marked Unverified**. The figures are placeholders, not college policy, and Karnataka government
+(KCSR) entitlements are not applied. The HOD or super admin opens **Leave → Leave rules**, corrects each rule against the office
+circular, records the source and presses **Verify & enable**. Changing a verified rule closes it until it is verified again.
+Details: `docs/superpowers/specs/2026-12-05-teacher-leave-management-design.md`.
+
+- **Faculty (installable app):** menu **Take a leave** shows balance cards, the application status and the sanction orders. **Apply for leave**:
+  - pick the leave type, dates and full or half day, and give a reason, contact and documents;
+  - before you submit, it shows the days counted (holidays and weekly offs follow each type's rule), the balance now and after approval, any rule broken, and your classes in those dates with free colleagues you can propose as substitutes;
+  - nothing is deducted until the leave is approved;
+  - you can withdraw a pending application or correct and resubmit one the HOD sent back.
+
+  On a phone, open the site and choose *Add to Home screen* to install it.
+- **HOD / principal:** menu **Leave**: applications waiting for you, the leave balance, the affected timetable with substitute choices, documents, and history. **Approve**, **Reject** (reason required) or **Ask for clarification**. Each leave type has an approval route (HOD, or HOD → Principal). An HOD sees only their departments (super admin: Users → *Leave approvals: change*). There is a new **Principal** role.
+- **Sanction order (PDF):** made automatically on final approval.
+  - It carries the college letterhead and emblem, a unique reference number (`PDACE/LV/2026/0001`), the particulars, the class arrangement and the approval record.
+  - The signature and seal areas are left blank for the authority.
+  - Preview, download and print it. **Regenerate** after a correction keeps every old version.
+  - Cancelling an approved leave restores the days and issues a version stamped CANCELLED.
+- **Balances:** a ledger of every credit and debit. Credits are yearly or monthly, with carry-forward and maximum accumulation, on a calendar, academic or financial leave year. A deduction can never happen twice. Manual adjustments need a reason and are logged. An institution-wide utilisation chart is included.
+- **Leave calendar:** who is away each day, pending and approved, with holidays, restricted periods (exam weeks: block or warn) and a red mark when two or more from one department are away.
+- **Reports** (Excel and PDF):
+  - individual history;
+  - department-wise, leave-type-wise, monthly and annual utilisation;
+  - pending, rejected and leave without pay;
+  - low balance.
+- **Notifications:** a bell in the header and a browser alert while the app is open. Web push to a closed phone app is not included: it needs a push service and keys that the offline desktop app cannot have.
+- **Faculty → Employee ID** column (printed on the order).
+
 ## Version 2.4.1 — desktop app stays responsive while generating
 
 - On the PC application, **Generate** and **Fix after changes** now leave two CPU threads free for the window, the page and Windows. Before, the solver took every thread of a 4- or 8-thread laptop for the whole run, so the program lagged or showed "Not responding" until it finished. A 4-thread PC now solves with 2 threads (the demo still comes out with 0 clashes; it just takes a little longer). The online server still uses all threads.

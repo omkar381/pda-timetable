@@ -5,7 +5,8 @@ Roles (highest first):
   admin       HOD; approves timetables as Final, manages editors / viewers
   editor      prepares data and timetables
   viewer      views and prints
-  faculty     a teacher: sees only their own timetable and CIE duties
+  principal   approves leave that needs the principal; leave reports; views timetables like a viewer
+  faculty     a teacher: sees only their own timetable, CIE duties and own leave
 """
 from __future__ import annotations
 
@@ -23,8 +24,8 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from . import store
 
-ROLES = ("superadmin", "admin", "editor", "viewer", "faculty")
-RANK = {"faculty": -1, "viewer": 0, "editor": 1, "admin": 2, "superadmin": 3}
+ROLES = ("superadmin", "admin", "principal", "editor", "viewer", "faculty")
+RANK = {"faculty": -1, "viewer": 0, "principal": 0, "editor": 1, "admin": 2, "superadmin": 3}
 TOKEN_AGE = 12 * 3600
 
 # Default accounts created on a brand-new installation (change them after the first login;

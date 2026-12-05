@@ -71,7 +71,7 @@ CREATE INDEX IF NOT EXISTS idx_tests_term ON tests(term_id);
 
 # columns added after the first release (old databases are upgraded on start)
 MIGRATIONS = {
-    "users": {"teacher": "TEXT", "must_change": "INTEGER NOT NULL DEFAULT 0"},
+    "users": {"teacher": "TEXT", "must_change": "INTEGER NOT NULL DEFAULT 0", "departments": "TEXT NOT NULL DEFAULT '[]'"},
 }
 
 
@@ -147,8 +147,24 @@ def get_user_by_id(uid: int) -> Optional[dict]:
 
 def list_users() -> list[dict]:
     with conn() as c:
-        rows = c.execute("SELECT id, username, role, teacher, must_change, created_at FROM users ORDER BY role='faculty', username").fetchall()
+        rows = c.execute("SELECT id, username, role, teacher, must_change, created_at, departments FROM users ORDER BY role='faculty', username").fetchall()
     return [dict(r) for r in rows]
+
+
+def list_users_full() -> list[dict]:
+    with conn() as c:
+        rows = c.execute("SELECT * FROM users").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d.pop("pw_hash", None)
+        out.append(d)
+    return out
+
+
+def set_departments(uid: int, departments: list[str]) -> None:
+    with conn() as c:
+        c.execute("UPDATE users SET departments=? WHERE id=?", (json.dumps(departments), uid))
 
 
 def create_user(username: str, pw_hash: str, role: str, teacher: Optional[str] = None, must_change: bool = False) -> int:

@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, cie, jobs, search, store
+from . import auth, cie, jobs, leave, search, store
 from .checker import (
     Flat,
     check_data,
@@ -79,11 +79,12 @@ def warm_up() -> None:
     except Exception:
         pass
 
-VERSION = "2.4.1"
+VERSION = "2.5.0"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
 store.init()
+leave.init()
 _msg = auth.ensure_accounts()
 if _msg:
     print(_msg, flush=True)
@@ -146,6 +147,11 @@ async def _conflict(_: Request, exc: store.Conflict):
     return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
+@app.exception_handler(leave.LeaveError)
+async def _leave_err(_: Request, exc: leave.LeaveError):
+    return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+
 @app.exception_handler(ImportErrors)
 async def _import_err(_: Request, exc: ImportErrors):
     return JSONResponse({"detail": "The file has problems.", "errors": exc.errors[:200]}, status_code=422)
@@ -166,11 +172,12 @@ def current_user(request: Request) -> dict:
         raise HTTPException(401, "Please log in.")
     # faculty accounts see only their own timetable and duties
     if user["role"] == "faculty" and not any(request.url.path.startswith(p) for p in FACULTY_PATHS):
-        raise HTTPException(403, "Faculty accounts can only open My timetable.")
+        raise HTTPException(403, "Faculty accounts can only open My timetable and Take a leave.")
     return user
 
 
-FACULTY_PATHS = ("/api/me", "/api/my", "/api/logout", "/api/search")
+FACULTY_PATHS = ("/api/me", "/api/my", "/api/logout", "/api/search", "/api/leave/me", "/api/notifications")
+# the principal sees timetables like a viewer and works in the leave module
 
 
 def need(role: str):
@@ -214,6 +221,7 @@ def logout(request: Request):
 def me(user: dict = Depends(current_user)):
     return {"username": user["username"], "role": user["role"], "version": VERSION, "offline": OFFLINE,
             "must_change": bool(user.get("must_change")), "teacher": user.get("teacher"),
+            "departments": leave.user_departments(user),
             "data_dir": str(store.DATA_DIR) if OFFLINE else None}
 
 
@@ -1539,6 +1547,24 @@ def search_api(q: str = "", term: Optional[int] = None, day: Optional[int] = Non
 
 
 # ------------------------------------------------------------------ pages
+
+
+# ------------------------------------------------------------- leave management
+
+from .leave_api import Helpers, build_router  # noqa: E402
+
+app.include_router(build_router(Helpers(load_term, load_tt, tt_flats, current_user)))
+
+
+@app.get("/sw.js")
+def service_worker():
+    # served from the root so the installed app (PWA) covers every page
+    return FileResponse(STATIC / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
 
 
 @app.get("/healthz")

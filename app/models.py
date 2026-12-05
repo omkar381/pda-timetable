@@ -156,6 +156,7 @@ class Teacher(_Base):
     cadre: str = "Assistant Professor"
     designation: str = ""
     department: str = ""
+    emp_id: str = Field("", max_length=30)  # employee ID, printed on leave orders
     max_hours: Optional[int] = Field(None, ge=0, le=60)
     unavailable: SlotList = Field(default_factory=list)  # hard: never teach here
     avoid: SlotList = Field(default_factory=list)  # soft: prefer not to teach here
