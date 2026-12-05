@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .layout import ROMAN, section_label, section_letter
 from .models import TermData
+from .solver import _workers
 
 LAB_CADRES = ("lab staff", "lab assistant", "technical staff")
 
@@ -332,7 +333,7 @@ def schedule(data: TermData, plan: TestPlan, time_limit: float = 20) -> tuple[di
     m.Minimize(sum(v * (k[1] * 10 + k[2]) for k, v in x.items()))
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit
-    solver.parameters.num_workers = 4
+    solver.parameters.num_workers = min(4, _workers())
     st = solver.Solve(m)
     if st not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         clash = _sharing_semesters(data, plan)

@@ -16,6 +16,10 @@ It handles the hard parts of a real engineering-college timetable:
   as few classes as possible, and lists exactly what moved.
 - **Checking a hand-made timetable.** Upload it from Excel and every rule is checked.
 
+## Version 2.4.1 — desktop app stays responsive while generating
+
+- On the PC application, **Generate** and **Fix after changes** now leave two CPU threads free for the window, the page and Windows. Before, the solver took every thread of a 4- or 8-thread laptop for the whole run, so the program lagged or showed "Not responding" until it finished. A 4-thread PC now solves with 2 threads (the demo still comes out with 0 clashes; it just takes a little longer). The online server still uses all threads.
+
 ## New in version 2.4 — I to IV year in one timetable
 
 - **First year (I sem) is scheduled together with II–IV year** in one clash-free timetable, so a CSE teacher who also teaches a first-year class (Programming in C, C lab, IDT, ESC-I Essentials of IT) is never put in two places.

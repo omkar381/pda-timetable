@@ -66,7 +66,12 @@ def _workers() -> int:
     env = os.environ.get("TT_SOLVER_WORKERS")
     if env and env.isdigit():
         return max(1, int(env))
-    return max(1, min(8, os.cpu_count() or 1))
+    cpus = os.cpu_count() or 1
+    if os.environ.get("TT_OFFLINE") == "1":
+        # desktop app: the window, the page and Windows itself run on this PC too,
+        # so keep two threads free or the program lags / shows "Not responding"
+        cpus -= 2
+    return max(1, min(8, cpus))
 
 
 class _Model:
