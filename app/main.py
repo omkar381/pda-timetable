@@ -1573,7 +1573,7 @@ def manifest():
 def health():
     b = cloud_backup.status()
     return {"ok": True, "version": VERSION, "backup": b["enabled"], "saved": b["last_save"], "restored": b["restored"],
-            "backup_ok": b["last_error"] is None, "has_data": bool(store.list_terms())}
+            "backup_ok": b["last_error"] is None, "backup_error": (b["last_error"] or "")[:160] or None, "has_data": bool(store.list_terms())}
 
 
 @app.get("/")

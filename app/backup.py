@@ -142,6 +142,26 @@ def _snapshot(data_dir: Path) -> tuple[bytes, str]:
     return buf.getvalue(), h.hexdigest()
 
 
+_repo_ok = False
+
+
+def _check_repo(branch: str) -> None:
+    """Never write into the wrong repository: saving replaces the branch, so it must be a private data-only repo."""
+    global _repo_ok
+    if _repo_ok:
+        return
+    info = _api("GET", "")
+    if not info.get("private"):
+        raise RuntimeError("TT_BACKUP_REPO must be a PRIVATE repository; saving is refused.")
+    ref = _api("GET", f"/git/ref/heads/{branch}", ok404=True)
+    if ref:
+        tree = _api("GET", f"/git/trees/{branch}")
+        extra = [t["path"] for t in tree.get("tree", []) if t["path"] not in (FILE, "README.md")]
+        if extra:
+            raise RuntimeError(f"TT_BACKUP_REPO holds other files ({', '.join(extra[:3])}); use an empty repository just for the data.")
+    _repo_ok = True
+
+
 def save(data_dir: Path, force: bool = False) -> bool:
     """Push the data when it changed since the last save. Returns True when a new copy was pushed."""
     global _last_hash
@@ -152,6 +172,7 @@ def save(data_dir: Path, force: bool = False) -> bool:
         if digest == _last_hash and not force:
             return False
         _, _, branch = _cfg()
+        _check_repo(branch)
         if _api("GET", f"/git/ref/heads/{branch}", ok404=True) is None and _api("GET", "/commits?per_page=1", ok404=True) is None:
             # a brand-new empty repository accepts no git objects until it has a first file
             _api("PUT", "/contents/README.md", {"message": "Start", "branch": branch,
