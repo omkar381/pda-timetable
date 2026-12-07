@@ -79,7 +79,7 @@ def warm_up() -> None:
     except Exception:
         pass
 
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
@@ -1583,3 +1583,11 @@ def public_page(token: str):
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.on_event("startup")
+def _mock_data() -> None:
+    """Online demo: refill an empty database with mock data (TT_MOCK_DATA=1, see app/mock.py)."""
+    from . import mock
+
+    mock.start(app)

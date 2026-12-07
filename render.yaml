@@ -26,3 +26,7 @@ services:
       # TT_ADMIN_PASSWORD here to override them).
       - key: TT_SOLVER_WORKERS
         value: "2"
+      # online demo: refill the empty database with mock data at every start (app/mock.py);
+      # remove for real use. Demo logins use TT_MOCK_PASSWORD (default in app/mock.py).
+      - key: TT_MOCK_DATA
+        value: "1"

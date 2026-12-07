@@ -274,3 +274,14 @@ Code map:
 **About the demo data:** it was typed by eye from phone photos of the department's printed
 odd-semester 2026-27 timetable and allotment sheets. Verify it on paper before showing
 results to anyone.
+
+### Online demo data (v2.5.1)
+
+On Render the free plan wipes the database at every restart. With `TT_MOCK_DATA=1` (set in `render.yaml`)
+the server refills an empty database at start-up from `app/mock.py`: the demo term with its final timetable,
+a login for every faculty member (username = short name, e.g. `radha_b`) and for the `principal`, fixed-date
+holidays, and ten leave applications in every state. All demo logins share one password: `TT_MOCK_PASSWORD`,
+or the default in `app/mock.py`. Leave types are switched on for the demo only; their rules remain unverified
+placeholders. Remove `TT_MOCK_DATA` before real use.
+
+The website shows an **Install app** button on phones (Chrome's install prompt, or the steps for iPhone Safari).

@@ -533,3 +533,9 @@ tr.click:hover td { background: var(--blue-l); }
   main#main { padding: 10px; }
   .pagehead { flex-wrap: wrap; gap: 8px; }
 }
+
+/* Installable app: the login box comes first on a phone, with the Install button under Login */
+@media (max-width: 900px) { .login-page .login-box { order: -1; } }
+.login-box .install-app { margin-top: 8px; width: 100%; justify-content: center; }
+.install-app[hidden] { display: none !important; }
+@media (max-width: 640px) { #brandbar .install-app .lbl { display: none; } }

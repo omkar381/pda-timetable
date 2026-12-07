@@ -239,8 +239,47 @@ LV.init({ api, toast, guarded, modal, confirmBox, prompt, download, btn, pageHea
   apiBase: API_BASE, me: () => ME, setNav: (k) => { NAV = k; }, renderSide: () => renderSide(), setCrumbs: (x) => setCrumbs(x), main: $main });
 
 // Installable app (PWA): the faculty can add it to the phone's home screen.
-if ("serviceWorker" in navigator && !API_BASE && (location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname))) {
+if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname))) {
   window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
+// Phones do not always offer installation by themselves (iPhone never does), so the page shows its own button.
+let INSTALL_PROMPT = null;
+const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isPhone = () => /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent) || isIOS();
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  INSTALL_PROMPT = e;
+  document.querySelectorAll(".install-app").forEach((b) => (b.hidden = false));
+});
+window.addEventListener("appinstalled", () => {
+  INSTALL_PROMPT = null;
+  document.querySelectorAll(".install-app").forEach((b) => (b.hidden = true));
+  toast("The app is installed. Open it from your home screen.");
+});
+async function installApp() {
+  if (INSTALL_PROMPT) {
+    const p = INSTALL_PROMPT;
+    INSTALL_PROMPT = null;
+    await p.prompt();
+    await p.userChoice.catch(() => null);
+    return;
+  }
+  const step = (n, t) => h("tr", null, h("td", { style: "width:28px;vertical-align:top" }, h("b", null, n + ".")), h("td", null, t));
+  const steps = isIOS()
+    ? [step(1, "Open this page in Safari."), step(2, h("span", null, "Tap the ", h("b", null, "Share"), " button (the square with an arrow) at the bottom.")),
+      step(3, h("span", null, "Choose ", h("b", null, "Add to Home Screen"), ", then ", h("b", null, "Add"), "."))]
+    : [step(1, "Open this page in Google Chrome."), step(2, h("span", null, "Tap the ", h("b", null, "⋮"), " menu at the top right.")),
+      step(3, h("span", null, "Choose ", h("b", null, "Install app"), " (or ", h("b", null, "Add to Home screen"), "), then ", h("b", null, "Install"), "."))];
+  await modal("Install the app on this phone", h("div", { class: "stack" },
+    h("p", { style: "margin:0" }, "The app opens full screen from its own icon, like any other app."),
+    h("table", { class: "data" }, h("tbody", null, steps))));
+}
+function installButton(cls = "sm") {
+  const b = h("button", { class: cls + " install-app", onclick: installApp }, icon("download", 15), h("span", { class: "lbl" }, "Install app"));
+  b.title = "Install the app on this device";
+  b.hidden = isStandalone() || !(INSTALL_PROMPT || isPhone());
+  return b;
 }
 
 /* ====================================================================== shell */
@@ -286,7 +325,7 @@ function renderBrand() {
       h("span", { class: "soc" }, "Hyderabad Karnataka Education Society's"),
       h("span", { class: "name" }, "Poojya Doddappa Appa College of Engineering, Kalaburagi"),
       h("span", { class: "app" }, h("b", null, "Timetable Management System"), "  ·  Department of Computer Science & Engineering [CSE & CSD]")),
-    h("div", { class: "right" }, h("div", { class: "meta" }, h("div", null, today), ME ? h("div", null, "User: ", h("b", null, ME.username), ` (${ME.role})`) : null), ME && !ME.must_change ? LV.bell() : null, userMenu),
+    h("div", { class: "right" }, h("div", { class: "meta" }, h("div", null, today), ME ? h("div", null, "User: ", h("b", null, ME.username), ` (${ME.role})`) : null), installButton(), ME && !ME.must_change ? LV.bell() : null, userMenu),
   );
 }
 
@@ -464,6 +503,7 @@ function viewLogin() {
           h("label", { class: "field" }, "Username", u),
           h("label", { class: "field" }, "Password", p),
           h("button", { class: "primary", onclick: go }, "Login"),
+          installButton(""),
           h("div", { class: "note" }, "Use the account issued by the department. Faculty: your username is your short name (for example radha_b); change the first password the HOD gives you.")))),
   );
   renderFoot();

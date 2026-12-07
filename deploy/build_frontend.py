@@ -36,6 +36,7 @@ def main() -> None:
     )
     shutil.copy(ROOT / "static" / "index.html", out / "index.html")
     shutil.copy(ROOT / "static" / "manifest.webmanifest", out / "manifest.webmanifest")  # installable app (PWA)
+    shutil.copy(ROOT / "static" / "sw.js", out / "sw.js")
     origin = f"{u.scheme}://{u.netloc}"
     csp = (
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "

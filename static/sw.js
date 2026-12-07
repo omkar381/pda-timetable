@@ -1,6 +1,6 @@
 // Service worker of the installable app (PWA). The app shell is kept so it opens without a network;
 // data (/api/...) is never cached, so nobody sees stale leave balances or approvals.
-const CACHE = "pda-shell-v2.5.0";
+const CACHE = "pda-shell-v2.5.1";
 const SHELL = ["/", "/static/style.css", "/static/config.js", "/static/app.js", "/static/grid.js", "/static/icons.js", "/static/leave.js",
   "/static/brand/pda-emblem.png", "/static/brand/icon-192.png", "/manifest.webmanifest"];
 

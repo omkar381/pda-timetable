@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "echo no install needed",
-  "buildCommand": "rm -rf out && mkdir -p out && cp -r static out/static && cp static/index.html out/index.html && printf 'window.TT_CONFIG = { apiBase: \"%s\" };\\n' \"$TT_API_URL\" > out/static/config.js",
+  "buildCommand": "rm -rf out && mkdir -p out && cp -r static out/static && cp static/index.html out/index.html && cp static/sw.js out/sw.js && cp static/manifest.webmanifest out/manifest.webmanifest && printf 'window.TT_CONFIG = { apiBase: \"%s\" };\\n' \"$TT_API_URL\" > out/static/config.js",
   "outputDirectory": "out",
   "rewrites": [{ "source": "/p/:token", "destination": "/static/public.html" }],
   "headers": [
