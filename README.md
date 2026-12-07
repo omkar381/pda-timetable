@@ -285,3 +285,11 @@ or the default in `app/mock.py`. Leave types are switched on for the demo only; 
 placeholders. Remove `TT_MOCK_DATA` before real use.
 
 The website shows an **Install app** button on phones (Chrome's install prompt, or the steps for iPhone Safari).
+
+### Permanent data on the free plan (v2.5.2)
+
+`app/backup.py` keeps the data in a private GitHub repository: the database and leave documents are saved
+within a minute of any change (and at shutdown), and restored when the server starts with an empty disk.
+On Render set `TT_BACKUP_REPO` (e.g. `omkar381/pda-timetable-data`) and `TT_BACKUP_TOKEN` (a fine-grained
+token with *Contents: Read and write* on that repository only). `/healthz` shows `"backup": true` and the
+time of the last save. Demo data is added only when nothing was restored.

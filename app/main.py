@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import auth, cie, jobs, leave, search, store
+from . import backup as cloud_backup
 from .checker import (
     Flat,
     check_data,
@@ -79,10 +80,11 @@ def warm_up() -> None:
     except Exception:
         pass
 
-VERSION = "2.5.1"
+VERSION = "2.5.2"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
+cloud_backup.restore(store.DATA_DIR)  # no permanent disk (Render free plan): bring back the saved copy first
 store.init()
 leave.init()
 _msg = auth.ensure_accounts()
@@ -1569,7 +1571,9 @@ def manifest():
 
 @app.get("/healthz")
 def health():
-    return {"ok": True, "version": VERSION}
+    b = cloud_backup.status()
+    return {"ok": True, "version": VERSION, "backup": b["enabled"], "saved": b["last_save"], "restored": b["restored"],
+            "backup_ok": b["last_error"] is None}
 
 
 @app.get("/")
@@ -1591,3 +1595,9 @@ def _mock_data() -> None:
     from . import mock
 
     mock.start(app)
+    cloud_backup.start(store.DATA_DIR)
+
+
+@app.on_event("shutdown")
+def _final_backup() -> None:
+    cloud_backup.stop(store.DATA_DIR)

@@ -29,7 +29,9 @@ HOLIDAYS = [("01-26", "Republic Day"), ("05-01", "May Day"), ("08-15", "Independ
 
 
 def enabled() -> bool:
-    return os.environ.get("TT_MOCK_DATA", "0") == "1"
+    """On by default on Render (it sets RENDER=true); TT_MOCK_DATA=0 / 1 decides everywhere."""
+    v = os.environ.get("TT_MOCK_DATA", "").strip()
+    return v == "1" if v else bool(os.environ.get("RENDER"))
 
 
 def password() -> str:

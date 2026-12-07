@@ -26,7 +26,13 @@ services:
       # TT_ADMIN_PASSWORD here to override them).
       - key: TT_SOLVER_WORKERS
         value: "2"
-      # online demo: refill the empty database with mock data at every start (app/mock.py);
-      # remove for real use. Demo logins use TT_MOCK_PASSWORD (default in app/mock.py).
+      # online demo: fill an empty database with mock data at start (app/mock.py; on by default on Render,
+      # set TT_MOCK_DATA=0 for real use). Demo logins use TT_MOCK_PASSWORD (default in app/mock.py).
       - key: TT_MOCK_DATA
         value: "1"
+      # permanent data on the free plan: saved to a PRIVATE GitHub repository every minute and restored
+      # at start (app/backup.py). TT_BACKUP_TOKEN = fine-grained token, Contents read/write on that repo only.
+      - key: TT_BACKUP_REPO
+        value: omkar381/pda-timetable-data
+      - key: TT_BACKUP_TOKEN
+        sync: false
