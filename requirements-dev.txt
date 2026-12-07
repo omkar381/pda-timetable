@@ -1,4 +1,4 @@
 -r requirements.txt
 pytest
-httpx
+# httpx is in requirements.txt (the demo seeder uses it)
 pypdfium2
