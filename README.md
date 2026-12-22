@@ -293,3 +293,35 @@ within a minute of any change (and at shutdown), and restored when the server st
 On Render set `TT_BACKUP_REPO` (e.g. `omkar381/pda-timetable-data`) and `TT_BACKUP_TOKEN` (a fine-grained
 token with *Contents: Read and write* on that repository only). `/healthz` shows `"backup": true` and the
 time of the last save. Demo data is added only when nothing was restored.
+
+
+### Reliability release (v2.7.0) - fixes from the institutional audit
+
+- **Approval gate:** a timetable can be approved as Final or published only when the checker finds no mandatory-rule error. Only one Final per term (the earlier one goes back to Tentative). A Final or published timetable cannot be deleted; a published timetable that is edited refreshes its public page.
+- **Arrangements stay true:** after any change to faculty/rooms data, timetables, examinations, holidays or term dates, every approved leave that still has days to come is re-checked and its class arrangements corrected (history is never rewritten). Several leaves of the same days are now allotted *together* for maximum coverage.
+- **Examinations:** the exam planner never gives duty to a teacher on approved leave or one whose class is still running; exam sessions suspend the classes of the semesters that write them; duties of faculty removed from the term are re-assigned; papers on a declared holiday are flagged.
+- **Shared faculty:** a teacher who is in two terms (e.g. CSE and CSD) is checked against both timetables.
+- **Term dates:** *Dates* on the term list set when a term is in force; leave arrangements use the term in force on each leave date. Terms are no longer chosen by "last edited".
+- **Leave:** HOD/principal can *Change dates* of an approved leave (balance adjusted by the difference); a holiday declared later recounts the days and refunds; carry-forward no longer depends on who opened the balance page; a refund after year end is carried or lapsed, never stranded; monthly accrual adds up to exactly the annual entitlement; a corrected application with changed dates goes back to the HOD.
+- **Accounts:** *Deactivate / Activate* on the Users page (history is kept). Built-in default passwords must be changed at first login.
+
+### Automatic substitutes and leave mail (v2.6.0)
+
+**Substitutes.** When the last approver approves a leave, every class, lab session and CIE exam duty of the teacher in
+those dates is given to a free colleague at once (`app/substitute.py`). A colleague is never chosen if they are the absent
+teacher, on approved leave (half days respected), marked unavailable, in a class or exam duty of their own at that hour, or
+already covering something else at that hour (this leave or any other). Lab staff take laboratory sessions only; teachers marked
+away for a CIE test do not invigilate. Among the free: teachers of the same section first, then of the same subject, then of the
+same semester, then anyone; the lighter day and the fewer earlier substitutions win ties. A class nobody can take stays visible as
+"No free teacher" with the reason, and the HOD is told. Choices the HOD makes by hand are kept while they stay valid; a choice that
+would double-book someone is refused. If a substitute later gets leave, the classes that counted on them are re-arranged. The HOD
+can press **Allot automatically** on any open or approved application. **Class arrangements** (menu Leave) shows and prints the
+slip of a day; Reports has *Class arrangements* and *Substitution duty by teacher*.
+
+**Mail.** Leave → Leave rules → *E-mail*. For Gmail use `smtp.gmail.com`, port 587, STARTTLS, the Gmail address and a Google
+App Password. The password is kept in `mail.json` in the data folder (not in the database or the cloud backup); on Render use
+`TT_SMTP_HOST`, `TT_SMTP_PORT`, `TT_SMTP_USER`, `TT_SMTP_PASSWORD`, `TT_SMTP_FROM`, `TT_PUBLIC_URL`. The HOD (and principal) gets a
+mail for every application with **Approve** and **Reject** links that work without logging in (one account, one version of the
+application, 7 days; opening a link only asks, nothing is decided until the button is pressed). Teachers get the decision and
+their class arrangements, substitutes get their classes. A failed mail never stops a leave; Recent mail lists every attempt.
+Addresses: HOD / principal on the E-mail tab (own address, or any by the super admin), teachers on *Take a leave* or the Faculty page.

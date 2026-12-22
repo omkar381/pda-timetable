@@ -12,3 +12,8 @@ build_log.txt
 .claude/
 out/
 .vercel/
+audit/results.jsonl
+audit/sim_log.jsonl
+audit/report_data.md
+audit/.hypothesis/
+.hypothesis/

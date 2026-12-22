@@ -71,7 +71,9 @@ CREATE INDEX IF NOT EXISTS idx_tests_term ON tests(term_id);
 
 # columns added after the first release (old databases are upgraded on start)
 MIGRATIONS = {
-    "users": {"teacher": "TEXT", "must_change": "INTEGER NOT NULL DEFAULT 0", "departments": "TEXT NOT NULL DEFAULT '[]'"},
+    "users": {"teacher": "TEXT", "must_change": "INTEGER NOT NULL DEFAULT 0", "departments": "TEXT NOT NULL DEFAULT '[]'",
+              "email": "TEXT NOT NULL DEFAULT ''", "active": "INTEGER NOT NULL DEFAULT 1"},
+    "terms": {"effective_from": "TEXT", "effective_to": "TEXT"},
 }
 
 
@@ -85,6 +87,9 @@ def init(path: Optional[Path] = None) -> None:
         DB_PATH = Path(path)
         DATA_DIR = DB_PATH.parent
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _c = sqlite3.connect(DB_PATH, timeout=30)
+    _c.execute("PRAGMA journal_mode=WAL")  # persistent: set once, not on every connection
+    _c.close()
     with conn() as c:
         c.executescript(SCHEMA)
         for table, cols in MIGRATIONS.items():
@@ -100,7 +105,6 @@ def conn():
         c = sqlite3.connect(DB_PATH, timeout=30)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA foreign_keys=ON")
-        c.execute("PRAGMA journal_mode=WAL")
         try:
             yield c
             c.commit()
@@ -147,7 +151,7 @@ def get_user_by_id(uid: int) -> Optional[dict]:
 
 def list_users() -> list[dict]:
     with conn() as c:
-        rows = c.execute("SELECT id, username, role, teacher, must_change, created_at, departments FROM users ORDER BY role='faculty', username").fetchall()
+        rows = c.execute("SELECT id, username, role, teacher, must_change, created_at, departments, email, active FROM users ORDER BY role='faculty', username").fetchall()
     return [dict(r) for r in rows]
 
 
@@ -181,6 +185,11 @@ def set_password(uid: int, pw_hash: str, must_change: bool = False) -> None:
         c.execute("UPDATE users SET pw_hash=?, must_change=? WHERE id=?", (pw_hash, 1 if must_change else 0, uid))
 
 
+def set_email(uid: int, email: str) -> None:
+    with conn() as c:
+        c.execute("UPDATE users SET email=? WHERE id=?", ((email or "").strip(), uid))
+
+
 def set_teacher(uid: int, teacher: Optional[str]) -> None:
     with conn() as c:
         c.execute("UPDATE users SET teacher=? WHERE id=?", (teacher, uid))
@@ -202,7 +211,7 @@ def admin_count() -> int:
 
 def role_count(role: str) -> int:
     with conn() as c:
-        return c.execute("SELECT COUNT(*) FROM users WHERE role=?", (role,)).fetchone()[0]
+        return c.execute("SELECT COUNT(*) FROM users WHERE role=? AND active=1", (role,)).fetchone()[0]
 
 
 def set_username(uid: int, username: str) -> None:
@@ -216,7 +225,7 @@ def set_username(uid: int, username: str) -> None:
 def list_terms() -> list[dict]:
     with conn() as c:
         rows = c.execute(
-            "SELECT t.id, t.name, t.revision, t.created_at, t.updated_at, "
+            "SELECT t.id, t.name, t.revision, t.created_at, t.updated_at, t.effective_from, t.effective_to, "
             "(SELECT COUNT(*) FROM timetables x WHERE x.term_id=t.id) AS timetables "
             "FROM terms t ORDER BY t.updated_at DESC"
         ).fetchall()
@@ -252,6 +261,17 @@ def save_term_data(tid: int, data: dict, revision: int) -> int:
         if cur.rowcount != 1:
             raise Conflict("This term was changed by someone else. Reload and try again.")
         return revision + 1
+
+
+def set_term_dates(tid: int, start: Optional[str], end: Optional[str]) -> None:
+    """The dates a term's timetable is in force (both optional). Does not touch updated_at."""
+    with conn() as c:
+        c.execute("UPDATE terms SET effective_from=?, effective_to=? WHERE id=?", (start or None, end or None, tid))
+
+
+def set_user_active(uid: int, active: bool) -> None:
+    with conn() as c:
+        c.execute("UPDATE users SET active=? WHERE id=?", (1 if active else 0, uid))
 
 
 def rename_term(tid: int, name: str) -> None:
@@ -295,6 +315,14 @@ def list_timetables(term_id: int) -> list[dict]:
     return out
 
 
+def in_force(tts: list[dict]) -> Optional[dict]:
+    """The timetable people follow: the Final one, else a published one. A published timetable that a later Final has superseded does not
+    come back when that Final is withdrawn for editing (it would silently switch everybody to an old version)."""
+    ids = {t["id"] for t in tts}
+    return next((t for t in tts if t["status"] == "final"), None) or next(
+        (t for t in tts if t["published"] and (t["meta"] or {}).get("superseded_by") not in ids), None)
+
+
 def create_timetable(term_id: int, name: str, kind: str, entries: list, raw: list, meta: dict, status: str = "draft") -> int:
     now = time.time()
     with conn() as c:
@@ -336,6 +364,12 @@ def update_timetable(ttid: int, revision: int, **fields) -> int:
         if cur.rowcount != 1:
             raise Conflict("This timetable was changed by someone else. Reload and try again.")
     return revision + 1
+
+
+def set_snapshot(ttid: int, snapshot: dict) -> None:
+    """Refresh the public copy. Not an edit: the revision stays, so an open editor is not told that somebody else changed the timetable."""
+    with conn() as c:
+        c.execute("UPDATE timetables SET snapshot=? WHERE id=?", (json.dumps(snapshot), ttid))
 
 
 def delete_timetable(ttid: int) -> None:

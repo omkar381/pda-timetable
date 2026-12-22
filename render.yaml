@@ -36,3 +36,11 @@ services:
         value: omkar381/pda-timetable-data
       - key: TT_BACKUP_TOKEN
         sync: false
+      # leave mail (app/mailer.py). The free plan loses files at every restart, so the Gmail settings must live here,
+      # not on the E-mail page. TT_SMTP_PASSWORD = a Google App Password; TT_PUBLIC_URL defaults to this service's address.
+      - key: TT_SMTP_HOST
+        value: smtp.gmail.com
+      - key: TT_SMTP_USER
+        sync: false
+      - key: TT_SMTP_PASSWORD
+        sync: false

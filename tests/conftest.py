@@ -1,5 +1,10 @@
+import os
 import sys
+import tempfile
 from pathlib import Path
+
+# Tests must NEVER open the real database (timetable-app/data), whichever file is run and in whatever order it imports the app.
+os.environ["TT_DATA_DIR"] = tempfile.mkdtemp(prefix="tt_tests_")
 
 import pytest
 

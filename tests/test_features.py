@@ -7,6 +7,7 @@ import time
 import pytest
 
 os.environ.setdefault("TT_DATA_DIR", tempfile.mkdtemp(prefix="tt_feat_"))
+os.environ.setdefault("TT_ADMIN_USER", "admin")
 os.environ.setdefault("TT_ADMIN_PASSWORD", "admin-pass-123")
 os.environ.setdefault("TT_SOLVER_WORKERS", "4")
 

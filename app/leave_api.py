@@ -3,18 +3,22 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt
+import functools
+import threading
+from contextlib import contextmanager
 import io
 import json
 from collections import defaultdict
 from typing import Callable, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 
+from . import cie, mailer
 from . import leave as L
 from . import store
-from .cie import LAB_CADRES
+from .substitute import Engine, Taken
 
 LEAVE_STAFF = ("admin", "superadmin", "principal")
 CONFIG_ROLES = ("admin", "superadmin")
@@ -42,6 +46,18 @@ class Helpers:
 class Decision(BaseModel):
     revision: int
     comment: str = Field("", max_length=1000)
+
+
+class ReadIn(BaseModel):
+    id: Optional[int] = None
+
+
+class EmailIn(BaseModel):
+    email: str = Field("", max_length=120)
+
+
+class MailTest(BaseModel):
+    to: str
 
 
 class SubIn(BaseModel):
@@ -82,6 +98,14 @@ class DeptIn(BaseModel):
     departments: list[str] = Field(default_factory=list)
 
 
+class ReviseIn(BaseModel):
+    revision: int
+    start: str
+    end: str
+    half: str = ""
+    comment: str = Field(min_length=5, max_length=500)
+
+
 class RegenIn(BaseModel):
     note: str = Field(min_length=5, max_length=300)
 
@@ -108,11 +132,71 @@ def build_router(H: Helpers) -> APIRouter:
 
     # ------------------------------------------------------------ directory and timetable
 
+    _tl = threading.local()
+
+    @contextmanager
+    def scope():
+        """Inside a scope the (slow) lookups of terms, timetables and engines are remembered; the scope is per request thread."""
+        _tl.depth = getattr(_tl, "depth", 0) + 1
+        if _tl.depth == 1:
+            _tl.memo = {}
+        try:
+            yield
+        finally:
+            _tl.depth -= 1
+            if _tl.depth == 0:
+                _tl.memo = {}
+
+    allot_lock = threading.RLock()  # one arrangement at a time: "who is free" and the saving of it must not interleave with another approval
+
+    def locked(fn):
+        @functools.wraps(fn)
+        def g(*a, **k):
+            with allot_lock:
+                return fn(*a, **k)
+        return g
+
+    def scoped(fn):
+        @functools.wraps(fn)
+        def g(*a, **k):
+            with scope():
+                return fn(*a, **k)
+        return g
+
+    def memo(fn):
+        @functools.wraps(fn)
+        def g(*a):
+            if getattr(_tl, "depth", 0) == 0:
+                return fn(*a)
+            k = (fn.__name__,) + a
+            m = _tl.memo
+            if k not in m:
+                m[k] = fn(*a)
+            return m[k]
+        return g
+
+    def lt(term_id: int):
+        return _lt(term_id)
+
+    @memo
+    def _lt(term_id: int):
+        return H.load_term(term_id)
+
+    def eng_cache() -> dict:
+        return _tl.memo.setdefault("eng", {}) if getattr(_tl, "depth", 0) else {}
+
+    @memo
+    def all_terms() -> list[dict]:
+        """Terms with a usable timetable first, then newest created first. (Not 'last edited': editing an old term must not change anything.)"""
+        ts = store.list_terms()
+        return sorted(ts, key=lambda t: (0 if pick_tt(t["id"]) else 1, -t["id"]))
+
+    @memo
     def directory() -> dict[str, dict]:
         out: dict[str, dict] = {}
-        for t in store.list_terms():  # newest first
+        for t in all_terms():
             try:
-                term, data = H.load_term(t["id"])
+                term, data = lt(t["id"])
             except HTTPException:
                 continue
             for x in data.teachers:
@@ -121,7 +205,7 @@ def build_router(H: Helpers) -> APIRouter:
                     continue
                 out[key.lower()] = {"key": key, "name": x.name, "designation": x.designation or x.cadre, "cadre": x.cadre,
                                     "department": (x.department or data.settings.department or "").strip(), "emp_id": x.emp_id,
-                                    "term_id": t["id"], "teacher_id": x.id}
+                                    "email": (x.email or "").strip(), "term_id": t["id"], "teacher_id": x.id}
         return out
 
     def staff_of(key: str) -> dict:
@@ -130,71 +214,409 @@ def build_router(H: Helpers) -> APIRouter:
             raise HTTPException(404, "This faculty member is not in any term. Add them on the Faculty page first.")
         return s
 
+    @memo
     def pick_tt(term_id: int) -> Optional[dict]:
-        tts = store.list_timetables(term_id)
-        return next((t for t in tts if t["status"] == "final"), None) or next((t for t in tts if t["published"]), None)
+        return store.in_force(store.list_timetables(term_id))
 
-    def impact(staff: dict, a: dt.date, b: dt.date, half: str) -> tuple[list[dict], Optional[str]]:
-        """Classes of the teacher on the leave dates, each with free colleagues who could take it."""
+    # ------------------------------------------------------------ substitutes: engine, slots, automatic allotment
+
+    def tests_of(term_id: int, data) -> list[dict]:
+        tests = []
+        for row in store.list_tests(term_id):
+            try:
+                plan = cie.TestPlan.model_validate(row["plan"])
+                tests.append({"name": row["name"], "plan": plan, "view": cie.build(data, plan)})
+            except Exception:  # a damaged test must not stop a leave
+                continue
+        return tests
+
+    def day3(data, day_idx: int) -> str:
+        return data.settings.days[day_idx].strip().lower()[:3]
+
+    def ext_for(term_id: int, data) -> dict:
+        """What the people of this term also do in OTHER terms' Final timetables (shared faculty): classes and exam duties by teacher key."""
+        mine = {(t.short or t.name).strip().lower() for t in data.teachers}
+        ext = {"busy": defaultdict(list), "exam": defaultdict(list), "classes": defaultdict(list),
+               "ok": lambda key, other_term, iso: any(o["term_id"] == other_term for o in terms_on(term_options(key), iso))}
+        week = [dt.date(2001, 1, 1) + dt.timedelta(days=i) for i in range(7)]
+        for t in store.list_terms():
+            if t["id"] == term_id:
+                continue
+            try:
+                _, d2 = lt(t["id"])
+            except HTTPException:
+                continue
+            shared = {(x.short or x.name).strip().lower(): x.id for x in d2.teachers if (x.short or x.name).strip().lower() in mine}
+            pick = pick_tt(t["id"])
+            if not shared or not pick:
+                continue
+            try:
+                flats2, _, _ = H.tt_flats(d2, H.load_tt(pick["id"]))
+            except Exception:
+                continue
+            e2 = Engine(d2, flats2, tests_of(t["id"], d2))
+            for key, tid2 in shared.items():
+                for sl in e2.slots(tid2, week):
+                    d3 = dt.date.fromisoformat(sl.date).strftime("%a").lower()
+                    if sl.kind != "class":
+                        continue
+                    ext["busy"][(key, d3)].append((sl.start, sl.end, t["id"]))
+                    ext["classes"][key].append({"term": t["id"], "day3": d3, "period": 20 + sl.period, "duration": sl.duration, "start": sl.start, "end": sl.end, "label": sl.label,
+                                                "periods_text": sl.periods_text, "time": sl.time, "sections_text": sl.sections_text, "rooms_text": sl.rooms_text, "lab": sl.lab})
+                for (tt_, iso), ivs in e2.exam_iv.items():
+                    if tt_ == tid2:
+                        ext["exam"][(key, iso)].extend(ivs)
+        return ext
+
+    def engine_in(term_id: int) -> tuple[Optional[Engine], Optional[str]]:
+        """The allotment engine of a term (its Final / published timetable + every CIE test + what shared faculty do elsewhere)."""
         try:
-            _, data = H.load_term(staff["term_id"])
+            _, data = lt(term_id)
         except HTTPException:
-            return [], None
-        pick = pick_tt(staff["term_id"])
+            return None, None
+        pick = pick_tt(term_id)
         if not pick:
-            return [], None
-        tt = H.load_tt(pick["id"])
-        flats, _, _ = H.tt_flats(data, tt)
-        st = data.settings
-        lst = L.get_settings()
-        dayidx = {}
-        for i, name in enumerate(st.days):
-            for wd in range(7):
-                if name.strip().lower()[:3] == calendar.day_abbr[wd].lower():
-                    dayidx[wd] = i
-        long_break = next((i for i, p in enumerate(st.periods) if p.break_after == "long"), len(st.periods) // 2 - 1)
-        tid = staff["teacher_id"]
-        busy = defaultdict(set)
-        day_load = defaultdict(int)
-        for f in flats:
-            for t in f.teachers:
-                day_load[(t, f.day)] += f.duration
-                for p in f.periods():
-                    busy[(f.day, p)].add(t)
-        names = {s.id: s.name for s in data.sections}
-        rooms = {x.id: x.name for x in data.rooms}
-        rtype = {x.id: x.type for x in data.rooms}
-        hol = L.holidays_between(a, b)
+            return None, None
+        flats, _, _ = H.tt_flats(data, H.load_tt(pick["id"]))
+        return Engine(data, flats, tests_of(term_id, data), ext_for(term_id, data)), pick["name"]
+
+    @memo
+    def term_options(key: str) -> list[dict]:
+        """Terms that contain this teacher and have a timetable: newest first, with the dates they are in force."""
         out = []
-        d = a
+        for t in all_terms():
+            if not pick_tt(t["id"]):
+                continue
+            try:
+                _, data = lt(t["id"])
+            except HTTPException:
+                continue
+            x = next((x for x in data.teachers if (x.short or x.name).strip().lower() == key.lower()), None)
+            if x:
+                out.append({"term_id": t["id"], "teacher_id": x.id, "from": t.get("effective_from"), "to": t.get("effective_to"),
+                            "dept": (data.settings.department or "").strip().lower()})
+        return out
+
+    def terms_on(opts: list[dict], iso: str) -> list[dict]:
+        """The terms in force on a date. Terms whose dates cover it; else the undated terms - the newest one of each department (a department's
+        old and new semester must not both count; two departments' terms do). Fallback: the newest term."""
+        dated = [o for o in opts if (o["from"] or o["to"]) and (not o["from"] or o["from"] <= iso) and (not o["to"] or iso <= o["to"])]
+        if dated:
+            return dated
+        seen, out = set(), []
+        for o in opts:
+            if not (o["from"] or o["to"]) and o["dept"] not in seen:
+                seen.add(o["dept"])
+                out.append(o)
+        return out  # every term has dates and none covers this day (vacation): no classes
+
+    def slots_for(key: str, dates: list[dt.date], half: str):
+        """Every class / exam duty of the teacher on these dates, from every term in force (shared faculty teach in two departments).
+        Returns ([(slot, engine, term option)], whether any timetable is in force)."""
+        opts = term_options(key)
+        by_term: dict[int, tuple[dict, list]] = {}
+        for d in dates:
+            for o in terms_on(opts, d.isoformat()):
+                by_term.setdefault(o["term_id"], (o, []))[1].append(d)
+        out = []
+        for idx, (tid, (o, ds)) in enumerate(sorted(by_term.items())):
+            ec = eng_cache()
+            eng = ec.get(tid) or engine_in(tid)[0]
+            if not eng:
+                continue
+            ec[tid] = eng
+            for sl in eng.slots(o["teacher_id"], ds, half, with_ext=False):
+                if idx and sl.kind == "class":
+                    sl.period += 20 * idx  # keep (date, period) unique when two terms are in force
+                sl.absent = o["teacher_id"]
+                out.append((sl, eng, o))
+        out.sort(key=lambda x: (x[0].date, x[0].start, x[0].kind))
+        return out, bool(opts)
+
+    def engine_for(staff: dict) -> tuple[Optional[Engine], Optional[str]]:
+        return engine_in(staff["term_id"])
+
+    def work_dates(a: dt.date, b: dt.date) -> list[dt.date]:
+        lst = L.get_settings()
+        hol = L.holidays_between(a, b)
+        out, d = [], a
         while d <= b:
-            di = dayidx.get(d.weekday())
-            if di is not None and not L.is_off_day(d, lst, hol):
-                away = {x["teacher_key"].lower() for x in L.on_leave(d.isoformat())}
-                seen = set()
-                for f in sorted((f for f in flats if tid in f.teachers and f.day == di), key=lambda f: f.period):
-                    if (f.period, f.label) in seen:
-                        continue
-                    seen.add((f.period, f.label))
-                    if half == "FN" and f.period > long_break or half == "AN" and f.period <= long_break:
-                        continue
-                    free = []
-                    is_lab = any(rtype.get(x) == "lab" for x in f.rooms if x) or "lab" in (f.label or "").lower()
-                    for t in data.teachers:
-                        k = (t.short or t.name).strip()
-                        if not is_lab and t.cadre.strip().lower() in LAB_CADRES:
-                            continue  # lab staff take laboratory sessions only
-                        if t.id == tid or k.lower() in away or any(t.id in busy[(di, p)] or [di, p] in t.unavailable for p in f.periods()):
-                            continue
-                        free.append({"key": k, "name": t.name, "load": day_load[(t.id, di)]})
-                    free.sort(key=lambda x: (x["load"], x["name"]))
-                    p0, p1 = st.periods[f.period], st.periods[min(len(st.periods) - 1, f.period + f.duration - 1)]
-                    out.append({"date": d.isoformat(), "day": st.days[di], "period": f.period, "duration": f.duration,
-                                "periods_text": f"P{p0.label}" + (f"–{p1.label}" if f.duration > 1 else ""), "time": f"{p0.start}–{p1.end}",
-                                "label": f.label, "sections_text": ", ".join(names.get(s, "?") for s in f.sections),
-                                "rooms_text": ", ".join(rooms.get(x, "") for x in f.rooms if x), "free": free[:10]})
+            if not L.is_off_day(d, lst, hol):
+                out.append(d)
             d += dt.timedelta(days=1)
-        return out, pick["name"]
+        return out
+
+    def away_map(dates: list[dt.date]) -> dict[str, dict[str, list[str]]]:
+        out: dict[str, dict[str, list[str]]] = {}
+        for d in dates:
+            m: dict[str, list[str]] = defaultdict(list)
+            for x in L.on_leave(d.isoformat()):
+                m[x["teacher_key"].lower()].append(x["half"] or "")
+            out[d.isoformat()] = m
+        return out
+
+    def taken_from(c, eng: Engine, app_id=None, app_open: bool = False, skip: Optional[tuple[str, int]] = None) -> Taken:
+        """Everything already promised: substitutions of approved leaves (not the applications being decided),
+        plus, for an application not yet approved, its own other choices."""
+        rows = L.taken_rows(c, exclude_app=app_id)
+        if app_id is not None and app_open and isinstance(app_id, int):
+            rows += [r for r in L.subs_rows(c, app_id) if r["substitute_key"]]
+        tk = Taken()
+        for r in rows:
+            if skip and (r["date"], r["period"]) == skip and r["app_id"] == app_id:
+                continue
+            a, b = eng.slot_span(r["period"], r["duration"], r["kind"], r["start_min"], r["end_min"])
+            tk.add(r["substitute_key"], r["date"], a, b, r["duration"] or 1)
+        return tk
+
+    def slot_dict(sl, free: list[dict]) -> dict:
+        return {"date": sl.date, "day": sl.day, "period": sl.period, "duration": sl.duration, "periods_text": sl.periods_text, "time": sl.time,
+                "label": sl.label, "sections_text": sl.sections_text, "rooms_text": sl.rooms_text, "kind": sl.kind, "start": sl.start, "end": sl.end,
+                "lab": sl.lab, "free": free}
+
+    @scoped
+    @scoped
+    def impact(staff: dict, a: dt.date, b: dt.date, half: str, app_id: Optional[int] = None) -> tuple[list[dict], Optional[str]]:
+        """Classes and exam duties of the teacher on the leave dates, each with the free colleagues ranked best first."""
+        dates = work_dates(a, b)
+        away = away_map(dates)
+        out, ttname = [], None
+        sl_all, _ = slots_for(staff["key"], dates, half)
+        for sl, eng, o in sl_all:
+            if ttname is None:
+                pk = pick_tt(o["term_id"])
+                ttname = pk["name"] if pk else None
+            with store.conn() as c:
+                taken = taken_from(c, eng, app_id)
+            cands = eng.candidates(sl, o["teacher_id"], away, taken, limit=10)
+            out.append(slot_dict(sl, [{"key": x["key"], "name": x["name"], "load": x["load"], "basis": x["basis"], "overload": x["overload"]} for x in cands]))
+        return out, ttname
+
+    def slot_text(sl, row: Optional[dict] = None) -> str:
+        return f"{dt.date.fromisoformat(sl.date).strftime('%d-%m-%Y')} {sl.day} {sl.periods_text} ({sl.time}) - {sl.label}" + (f" - {sl.sections_text}" if sl.sections_text else "") \
+            + (f" - {sl.rooms_text}" if sl.rooms_text else "")
+
+    class Plan:
+        """One leave application prepared for allotment: its slots (possibly from several terms) and the engines that made them."""
+
+        def __init__(self, app: dict):
+            self.app = app
+            self.slots: list = []
+            self.engines: dict[int, Engine] = {}
+            self.eng_of: dict[str, Engine] = {}
+            staff = directory().get(app["teacher_key"].lower())
+            self.ok = bool(staff)
+            self.note = "" if staff else "The teacher is not in any term."
+            self.ttname = None
+            self.has_tt = False
+            if not staff:
+                return
+            dates = work_dates(L.parse_date(app["start"]), L.parse_date(app["end"]))
+            a0, b0 = L.parse_date(app["start"]), L.parse_date(app["end"])
+            allv, has = slots_for(staff["key"], [a0 + dt.timedelta(days=i) for i in range((b0 - a0).days + 1)], app["half"])
+            self.has_tt = has
+            if not has:
+                self.note = "There is no Final or published timetable, so there is nothing to arrange."
+            wd = {x.isoformat() for x in dates}
+            # what was done on days already past stays as it was (a first arrangement of a backdated leave is still made)
+            today = dt.date.today().isoformat()
+            self.frozen: frozenset = frozenset()
+            if app["status"] == "approved":
+                with store.conn() as c:
+                    rows = L.subs_rows(c, app["id"])
+                if any(r["status"] != "proposed" for r in rows):
+                    wd = {x for x in wd if x >= today}
+                    self.frozen = frozenset(f"{r['date']}|{r['period']}" for r in rows if app["start"] <= r["date"] < today and r["date"] <= app["end"])
+            for sl, eng, o in allv:
+                if sl.date not in wd:
+                    continue
+                sl.app = app["id"]
+                self.slots.append(sl)
+                self.eng_of[sl.uid] = eng
+                if self.ttname is None:
+                    pk = pick_tt(o["term_id"])
+                    self.ttname = pk["name"] if pk else None
+
+    def run_allot(plans: list["Plan"], main_id: int, redo_all: bool, redo: Optional[set], joint: bool) -> dict[int, dict]:
+        """Allot the slots of the given plans together. Returns app id -> {slot key -> result}."""
+        batch = {p.app["id"] for p in plans}
+        by_eng: dict[int, tuple[Engine, list]] = {}
+        for p in plans:
+            for sl in p.slots:
+                e = p.eng_of[sl.uid]
+                by_eng.setdefault(id(e), (e, []))[1].append(sl)
+        dates = sorted({sl.date for p in plans for sl in p.slots})
+        away = away_map([dt.date.fromisoformat(x) for x in dates]) if dates else {}
+        results: dict[int, dict] = {p.app["id"]: {} for p in plans}
+        with store.conn() as c:
+            current: dict[str, dict] = {}
+            for p in plans:
+                for r in L.subs_rows(c, p.app["id"]):
+                    k = f"{p.app['id']}|{r['date']}|{r['period']}"
+                    if p.app["id"] == main_id:
+                        rd = (redo_all and (not r["locked"] or not r["substitute_key"])) or (redo is not None and f"{r['date']}|{r['period']}" in redo)
+                    else:
+                        rd = bool(joint and not r["locked"])
+                    current[k] = {"key": r["substitute_key"], "name": r["substitute_name"], "locked": bool(r["locked"]), "source": r["source"], "reason": r["reason"], "redo": rd}
+            first_eng = next(iter(by_eng.values()))[0] if by_eng else None
+            taken = taken_from(c, first_eng, batch) if first_eng else Taken()
+            for e, sls in by_eng.values():
+                res = e.allot(sls, "", away, taken, current)
+                for sl in sls:
+                    results[sl.app][sl.key] = res[sl.uid]
+        return results
+
+    def _count(results: dict[int, dict]) -> tuple[int, int]:
+        got = sum(1 for r in results.values() for x in r.values() if x["key"])
+        return got, sum(len(r) for r in results.values())
+
+    @locked
+    @scoped
+    def allot_app(app_id: int, actor: str, redo_all: bool = False, redo: Optional[set] = None, announce: bool = True) -> dict:
+        """Give every class / exam duty of the leave to a free colleague. Valid manual choices are kept, the rest is allotted
+        automatically. When other approved leaves of the same days have classes that nobody could take, all the automatic
+        choices of those days are decided together, if that covers more classes."""
+        app = L.app_detail(app_id)
+        main = Plan(app)
+        if not main.ok:
+            return {"slots": 0, "assigned": 0, "unfilled": 0, "note": main.note}
+        if not main.slots:
+            if main.has_tt:  # a timetable is in force and the teacher has no class that day: nothing to arrange (remove stale rows)
+                with store.conn() as c:
+                    if L.subs_rows(c, app_id):
+                        L.write_subs(c, app_id, [], {}, app["status"] == "approved", actor, main.frozen)
+            return {"slots": 0, "assigned": 0, "unfilled": 0, "note": main.note}
+        approved = app["status"] == "approved"
+        peers: list[Plan] = []
+        if approved:
+            today = dt.date.today().isoformat()
+            for o in L.list_apps(status=["approved"], start=app["start"], end=app["end"], limit=2000):
+                if o["id"] != app_id and o["end"] >= today:
+                    pl = Plan(L.app_detail(o["id"]))
+                    if pl.ok and pl.slots:
+                        peers.append(pl)
+        alone = run_allot([main] + peers, app_id, redo_all, redo, joint=False)
+        best = alone
+        got, total = _count(alone)
+        if peers and got < total:
+            joint = run_allot([main] + peers, app_id, redo_all, redo, joint=True)
+            if _count(joint)[0] > got:
+                best = joint
+        actor_name = actor
+        for p in [main] + peers:
+            with store.conn() as c:
+                before = {f"{r['date']}|{r['period']}": r for r in L.subs_rows(c, p.app["id"]) if f"{r['date']}|{r['period']}" not in p.frozen}
+                want = "confirmed" if p.app["status"] == "approved" else "proposed"
+                changed = len(before) != len(p.slots) or any(
+                    (before.get(sl.key) or {}).get("substitute_key") != best[p.app["id"]][sl.key]["key"]
+                    or (before.get(sl.key) or {}).get("status") not in ((want, "unfilled") if p.app["status"] == "approved" else (want,))
+                    or bool(before.get(sl.key, {}).get("locked")) != bool(best[p.app["id"]][sl.key].get("locked")) for sl in p.slots)
+                if not changed and not (p is main and (redo_all or redo)):
+                    continue
+                L.write_subs(c, p.app["id"], p.slots, best[p.app["id"]], p.app["status"] == "approved", actor_name, p.frozen)
+                L._action(c, p.app["id"], actor_name, "", "substitute", "",
+                          f"Automatic arrangement: {sum(1 for r in best[p.app['id']].values() if r['key'])} of {len(p.slots)} covered" + (" (decided together with other leaves of the same days)" if p is not main else ""))
+            if p.app["status"] == "approved" and announce:
+                announce_arrangement(p.app, p.slots, best[p.app["id"]], before)
+        res = best[app_id]
+        return {"slots": len(main.slots), "assigned": sum(1 for r in res.values() if r["key"]), "unfilled": sum(1 for r in res.values() if not r["key"]),
+                "timetable": main.ttname, "note": ""}
+
+    def announce_arrangement(app: dict, slots: list, results: dict, before: dict) -> None:
+        inst = L.get_settings().letterhead.institution
+        gained: dict[str, list] = defaultdict(list)
+        lost: dict[str, list] = defaultdict(list)
+        for sl in slots:
+            new = results[sl.key]["key"]
+            old_row = before.get(sl.key)
+            old = old_row["substitute_key"] if old_row and old_row["status"] == "confirmed" else None
+            if (new or "").lower() == (old or "").lower():
+                continue
+            if new:
+                gained[new].append(sl)
+            if old:
+                lost[old].append(sl)
+        for key, sls in gained.items():
+            body = f"Please take {len(sls)} class(es)/duty for {app['teacher_name']}: " + "; ".join(slot_text(x) for x in sls[:4]) + ("; ..." if len(sls) > 4 else "")
+            L.notify(L.teacher_user_ids(key), "Class arrangement", body, "#/leave")
+            mail_teacher_key(key, f"Class arrangement: {len(sls)} class(es) to take for {app['teacher_name']}", "Class arrangement",
+                             [f"{app['teacher_name']} is on {app['type_name']} leave. Please take the following:"] + [slot_text(x) for x in sls],
+                             [("Leave", f"{app['start']} to {app['end']}")], app["id"], "arrangement", inst)
+        for key, sls in lost.items():
+            L.notify(L.teacher_user_ids(key), "Class arrangement changed", f"You no longer need to take {len(sls)} class(es) for {app['teacher_name']}: " + "; ".join(slot_text(x) for x in sls[:3]), "#/leave")
+            mail_teacher_key(key, f"Class arrangement changed: {app['teacher_name']}", "Class arrangement changed",
+                             [f"You no longer need to take these classes for {app['teacher_name']}:"] + [slot_text(x) for x in sls], [], app["id"], "arrangement", inst)
+        unfilled = [sl for sl in slots if not results[sl.key]["key"]]
+        if unfilled:
+            hod = L.approvers_for({**app, "stage_name": "hod"})
+            L.notify(hod, f"Substitute needed: {app['teacher_name']}", f"{len(unfilled)} class(es)/duty have no free teacher. Open the application and choose one.", f"#/leave/app/{app['id']}")
+            mail_users(hod, f"Substitute needed for {app['teacher_name']}", "No free teacher for some classes",
+                       [f"No free teacher could be found for {len(unfilled)} class(es)/duty of {app['teacher_name']}. Please arrange them by hand:"] + [slot_text(x) + "  [" + results[x.key]["reason"] + "]" for x in unfilled],
+                       [], app, "unfilled", with_actions=False)
+
+    @scoped
+    def reallot_for_leave_of(app: dict, actor: str) -> list[int]:
+        """A teacher who covers somebody has just got leave: re-arrange every approved leave that counted on them."""
+        a, b = app["start"], app["end"]
+        touched = []
+        by_app: dict[int, set] = defaultdict(set)
+        for r in L.cover_rows(app["teacher_key"], a, b):
+            if r["app_id"] != app["id"]:
+                by_app[r["app_id"]].add(f"{r['date']}|{r['period']}")
+        for aid, keys in by_app.items():
+            try:
+                allot_app(aid, actor, redo=keys)
+                touched.append(aid)
+            except Exception as e:
+                L.log_document(aid, actor, "", f"Automatic re-arrangement failed: {e}")
+        return touched
+
+    @scoped
+    def reconcile(term_id: Optional[int], actor: str, start: Optional[str] = None, end: Optional[str] = None) -> None:
+        """Re-check the arrangements of the approved leaves that have days still to come and are touched by a change (the term's people,
+        the dates changed), after any change to timetable, exams, faculty or calendar."""
+        today = dt.date.today().isoformat()
+        d = directory()
+        members = None
+        if term_id:
+            try:
+                members = {(x.short or x.name).strip().lower() for x in lt(term_id)[1].teachers}
+            except HTTPException:
+                members = set()
+        for a in L.list_apps(status=["approved"], limit=5000):
+            if a["end"] < today:
+                continue  # history is never rewritten
+            if start and end and (a["end"] < start or a["start"] > end):
+                continue
+            if members is not None and a["teacher_key"].lower() not in members:
+                continue
+            s = d.get(a["teacher_key"].lower())
+            if not s:
+                continue
+            try:
+                allot_app(a["id"], actor)
+            except Exception as e:
+                L.log_document(a["id"], actor, "", f"Automatic re-check failed: {e}")
+
+    r.reconcile_fn = reconcile  # main.py calls it after timetable / exam / data / calendar changes
+
+    @scoped
+    def validate_manual(a: dict, date: str, period: int, key: str) -> None:
+        """A person picked a substitute: refuse it when it would double-book the colleague."""
+        staff = directory().get(a["teacher_key"].lower())
+        if not staff:
+            return
+        d = L.parse_date(date)
+        allv, _ = slots_for(staff["key"], [d], a["half"])
+        hit = next(((sl, eng, o) for sl, eng, o in allv if sl.period == period), None)
+        if hit is None:
+            return
+        sl, eng, o = hit
+        with store.conn() as c:
+            taken = taken_from(c, eng, a["id"], app_open=a["status"] != "approved", skip=(date, period))
+        cand, why = eng.check_key(key, sl, o["teacher_id"], away_map([d]), taken)
+        if not cand:
+            raise L.LeaveError(f"{(directory().get(key.lower()) or {}).get('name', key)} {why}, so cannot take this class.", 409)
 
     def _check(staff: dict, body: L.AppIn, n_files: int, skip: Optional[int] = None) -> tuple[dict, list[dict], Optional[str]]:
         res = L.check(staff, body, n_files, skip_app=skip)
@@ -203,7 +625,7 @@ def build_router(H: Helpers) -> APIRouter:
         res["impact"], res["timetable"] = imp, ttname
         missing = [i for i in imp if not body.substitutes.get(f"{i['date']}|{i['period']}")]
         if imp and missing:
-            res["warnings"].append(f"{len(missing)} of {len(imp)} class(es) have no substitute proposed yet; the HOD will arrange them.")
+            res["warnings"].append(f"{len(missing)} of {len(imp)} class(es)/duties have no substitute proposed; free teachers are given them automatically when the leave is approved.")
         return res, imp, ttname
 
     async def _files(files: list[UploadFile]) -> list[tuple[str, bytes, str]]:
@@ -226,12 +648,60 @@ def build_router(H: Helpers) -> APIRouter:
 
     # ------------------------------------------------------------ notifications
 
-    def notify_new(app: dict, verb: str = "New") -> None:
-        L.notify(L.approvers_for(app), f"{verb} leave application: {app['teacher_name']}",
-                 f"{app['type_name']} · {app['start']} to {app['end']} · {app['days']:g} day(s)", f"#/leave/app/{app['id']}")
+    def institution() -> str:
+        return L.get_settings().letterhead.institution
 
-    def notify_teacher(app: dict, title: str, body: str = "") -> None:
-        L.notify(L.teacher_user_ids(app["teacher_key"]), title, body or f"{app['type_name']} · {app['start']} to {app['end']}", "#/leave")
+    def app_facts(app: dict) -> list[tuple[str, str]]:
+        n = len(app.get("impact") or [])
+        return [("Faculty", f"{app['teacher_name']} ({app.get('designation') or ''})".replace(" ()", "")), ("Department", app.get("department") or "-"),
+                ("Leave", f"{app['type_name']} ({app['type_code']})"), ("Dates", f"{app['start']} to {app['end']}" + (f" ({app['half']})" if app.get("half") else "")),
+                ("Days", f"{app['days']:g}"), ("Reason", (app.get("reason") or "")[:200]),
+                ("Classes / duties affected", str(n) if n else "none"), ("Reference", f"LA-{app['id']:05d}")]
+
+    def mail_users(user_ids: list[int], subject: str, heading: str, lines: list[str], facts: list[tuple[str, str]], app: dict, kind: str, with_actions: bool = True) -> None:
+        """One mail to each account that has an address. A mail to someone who may decide the application carries Approve / Reject links."""
+        cfg = mailer.load()
+        inst = institution()
+        for uid in dict.fromkeys(user_ids):
+            u = store.get_user_by_id(uid)
+            addr = (u or {}).get("email", "").strip()
+            if not addr:
+                continue
+            actions = []
+            if with_actions and cfg.public_url and L.can_act(app, u):
+                actions = [("Approve", f"{cfg.public_url}/leave-mail/{mailer.action_token(app['id'], uid, app['revision'], 'approve')}"),
+                           ("Reject", f"{cfg.public_url}/leave-mail/{mailer.action_token(app['id'], uid, app['revision'], 'reject')}")]
+            if cfg.public_url:
+                actions.append(("Open the application", f"{cfg.public_url}/#/leave/app/{app['id']}"))
+            mailer.send_personal(addr, subject, heading, lines, facts, actions, kind, app["id"], inst)
+
+    def teacher_addrs(key: str) -> list[str]:
+        out = [u["email"].strip() for u in store.list_users_full() if u["role"] == "faculty" and (u.get("teacher") or "").lower() == (key or "").lower() and (u.get("email") or "").strip()]
+        if not out:
+            e = (directory().get((key or "").lower()) or {}).get("email", "")
+            out = [e] if e else []
+        return out
+
+    def mail_teacher_key(key: str, subject: str, heading: str, lines: list[str], facts: list[tuple[str, str]], app_id: Optional[int], kind: str, inst: str = "") -> None:
+        cfg = mailer.load()
+        acts = [("Open the timetable system", f"{cfg.public_url}/#/leave")] if cfg.public_url else []
+        for addr in teacher_addrs(key):
+            mailer.send_personal(addr, subject, heading, lines, facts, acts, kind, app_id, inst or institution())
+
+    def notify_new(app: dict, verb: str = "New") -> None:
+        ids = L.approvers_for(app)
+        L.notify(ids, f"{verb} leave application: {app['teacher_name']}",
+                 f"{app['type_name']} · {app['start']} to {app['end']} · {app['days']:g} day(s)", f"#/leave/app/{app['id']}")
+        stage = L.STAGE_LABEL.get(app.get("stage_name") or "", "HOD")
+        mail_users(ids, f"Leave application: {app['teacher_name']} - {app['type_code']} {app['start']} to {app['end']}", f"{verb} leave application for your decision ({stage})",
+                   [f"{app['teacher_name']} has applied for leave. You can decide it from this mail without logging in, or open the application to see the balance and the classes affected.",
+                    "When a leave is approved, the classes and exam duties are given automatically to teachers who are free."], app_facts(app), app, "apply")
+
+    def notify_teacher(app: dict, title: str, body: str = "", extra: Optional[list[str]] = None) -> None:
+        text = body or f"{app['type_name']} · {app['start']} to {app['end']}"
+        L.notify(L.teacher_user_ids(app["teacher_key"]), title, text, "#/leave")
+        mail_teacher_key(app["teacher_key"], f"{title} ({app['type_code']} {app['start']} to {app['end']})", title, [text] + (extra or []),
+                         [("Leave", f"{app['type_name']}: {app['start']} to {app['end']}"), ("Reference", f"LA-{app['id']:05d}")], app["id"], "decision")
 
     def generate_order(app_id: int, actor: dict, note: str = "") -> int:
         from .leave_pdf import sanction_order
@@ -269,7 +739,7 @@ def build_router(H: Helpers) -> APIRouter:
         s = me_staff(user)
         st = L.get_settings()
         today = dt.date.today()
-        return {"staff": s, "accounts": [a for a in L.accounts_for(s["key"], s["cadre"], st) if a["eligible"]],
+        return {"staff": s, "email": (user.get("email") or "").strip() or s.get("email", ""), "accounts": [a for a in L.accounts_for(s["key"], s["cadre"], st) + L.later_accounts(s["key"], s["cadre"], st) if a["eligible"]],
                 "types": [t for t in public_types() if L.eligible(t, s["cadre"])], "apps": L.list_apps(teacher=s["key"], limit=300),
                 "holidays": [h for h in L.list_holidays() if h["date"] >= today.isoformat()][:15],
                 "blackouts": [b for b in L.list_blackouts() if b["end"] >= today.isoformat()]}
@@ -352,9 +822,6 @@ def build_router(H: Helpers) -> APIRouter:
     def notifications(user: dict = Depends(current_user)):
         return L.list_notifications(user["id"])
 
-    class ReadIn(BaseModel):
-        id: Optional[int] = None
-
     @r.post("/api/notifications/read")
     def notifications_read(body: ReadIn, user: dict = Depends(current_user)):
         L.mark_read(user["id"], body.id)
@@ -424,8 +891,8 @@ def build_router(H: Helpers) -> APIRouter:
         a["type_config"] = t["config"] if t else None
         # fresh list of free colleagues for each affected class (the timetable may have changed)
         s = directory().get(a["teacher_key"].lower())
-        if s and a["status"] in L.OPEN + ("approved",):
-            live, ttname = impact(s, L.parse_date(a["start"]), L.parse_date(a["end"]), a["half"])
+        if s and (a["status"] in L.OPEN or (a["status"] == "approved" and a["end"] >= dt.date.today().isoformat())):
+            live, ttname = impact(s, L.parse_date(a["start"]), L.parse_date(a["end"]), a["half"], a["id"])
             a["impact_live"], a["timetable"] = live, ttname
         else:
             a["impact_live"], a["timetable"] = a["impact"], None
@@ -438,26 +905,53 @@ def build_router(H: Helpers) -> APIRouter:
         visible(wrap(lambda: L.app_detail(app_id)), user)
         return wrap(fn)
 
-    @r.post("/api/leave/apps/{app_id}/approve")
-    def app_approve(app_id: int, body: Decision, user: dict = Depends(staff_only)):
-        res = _decide(app_id, user, lambda: L.approve(app_id, body.revision, user, body.comment))
+    def arrangement_lines(app_id: int) -> list[str]:
+        rows = L.app_detail(app_id)["substitutes"]
+        out = []
+        for x in rows:
+            info = json.loads(x.get("info") or "{}")
+            who = x["substitute_name"] or "NOT YET ARRANGED"
+            out.append(f"{dt.date.fromisoformat(x['date']).strftime('%d-%m-%Y')} {info.get('periods_text', '')} {info.get('time', '')} {x['label']} ({x['sections']}): {who}")
+        return out
+
+    def finish_approval(app_id: int, user: dict, res: dict) -> dict:
+        """Everything that follows a decision: the sanction order, the automatic arrangement, the messages."""
         a = res["app"]
-        pdf_error = None
+        pdf_error, arr = None, None
         if res["final"]:
             try:
                 generate_order(app_id, user)
             except Exception as e:  # the approval stands; the order can be generated again from the application
                 pdf_error = f"The leave is approved, but the sanction order could not be made: {e}"
                 L.log_document(app_id, user["username"], user["role"], pdf_error)
-            notify_teacher(a, f"Leave approved: {a['type_name']}", f"{a['start']} to {a['end']} · {a['days']:g} day(s). The sanction order is ready.")
-            subs = [s for s in L.app_detail(app_id)["substitutes"] if s["substitute_key"]]
-            for s in subs:
-                L.notify(L.teacher_user_ids(s["substitute_key"]), "Class arrangement",
-                         f"Please take {s['label']} ({s['sections']}) on {s['date']} period {s['period'] + 1} for {a['teacher_name']}.", "#/")
+            try:
+                arr = allot_app(app_id, user["username"])
+                reallot_for_leave_of(L.get_app(app_id), user["username"])
+            except Exception as e:  # the leave stays approved; the HOD can press "Allot automatically" again
+                arr = {"slots": 0, "assigned": 0, "unfilled": 0, "note": f"Automatic arrangement failed: {e}"}
+                L.log_document(app_id, user["username"], user["role"], arr["note"])
+            lines = arrangement_lines(app_id)
+            notify_teacher(a, f"Leave approved: {a['type_name']}", f"{a['start']} to {a['end']} · {a['days']:g} day(s). The sanction order is ready.",
+                           (["Class arrangements made for you:"] + lines) if lines else None)
         else:
             notify_new(a, "Forwarded")
             notify_teacher(a, f"Leave recommended by the HOD: {a['type_name']}", "Waiting for the principal's approval.")
-        return {"app": L.get_app(app_id), "final": res["final"], "pdf_error": pdf_error}
+        return {"app": L.get_app(app_id), "final": res["final"], "pdf_error": pdf_error, "arrangement": arr}
+
+    @r.post("/api/leave/apps/{app_id}/approve")
+    def app_approve(app_id: int, body: Decision, user: dict = Depends(staff_only)):
+        res = _decide(app_id, user, lambda: L.approve(app_id, body.revision, user, body.comment))
+        return finish_approval(app_id, user, res)
+
+    @r.post("/api/leave/apps/{app_id}/allot")
+    def app_allot(app_id: int, user: dict = Depends(config_only)):
+        """Allot (again) every class / exam duty of the leave automatically. Choices made by hand stay while they are still valid."""
+        a = visible(wrap(lambda: L.app_detail(app_id)), user)
+        if a["status"] not in L.OPEN + ("approved",):
+            raise HTTPException(400, "This application is closed.")
+        summary = wrap(lambda: allot_app(app_id, user["username"], redo_all=True))
+        store.audit(user["username"], "leave_allot", {"app": app_id, **{k: v for k, v in summary.items() if k != "note"}})
+        return {"summary": summary, "app": L.app_detail(app_id)}
 
     @r.post("/api/leave/apps/{app_id}/reject")
     def app_reject(app_id: int, body: Decision, user: dict = Depends(staff_only)):
@@ -481,7 +975,30 @@ def build_router(H: Helpers) -> APIRouter:
         except Exception as e:
             L.log_document(app_id, user["username"], user["role"], f"Cancellation copy of the order could not be made: {e}")
         notify_teacher(a, f"Approved leave cancelled: {a['type_name']}", f"{a['start']} to {a['end']}. {body.comment}. The days are back in your balance.")
+        told = {x["substitute_key"] for x in L.app_detail(app_id)["substitutes"] if x["substitute_key"]}
+        for k in told:
+            L.notify(L.teacher_user_ids(k), "Class arrangement cancelled", f"{a['teacher_name']}'s leave was cancelled; you need not take the classes.", "#/leave")
+            mail_teacher_key(k, f"Class arrangement cancelled: {a['teacher_name']}", "Class arrangement cancelled",
+                             [f"{a['teacher_name']}'s leave ({a['start']} to {a['end']}) was cancelled. You need not take the classes arranged for you."], [], app_id, "arrangement")
         return a
+
+    @r.post("/api/leave/apps/{app_id}/revise")
+    def app_revise(app_id: int, body: ReviseIn, user: dict = Depends(staff_only)):
+        """Extend, shorten or move an approved leave (HOD / principal / super admin)."""
+        if body.half not in ("", "FN", "AN"):
+            raise HTTPException(400, "Half must be empty, FN or AN.")
+        visible(wrap(lambda: L.app_detail(app_id)), user)
+        a = wrap(lambda: L.revise_approved(app_id, body.revision, user, body.start, body.end, body.half, body.comment))
+        try:
+            allot_app(app_id, user["username"])
+        except Exception as e:
+            L.log_document(app_id, user["username"], user["role"], f"Automatic re-arrangement failed: {e}")
+        try:
+            generate_order(app_id, user, f"Revised: {body.comment}")
+        except Exception as e:
+            L.log_document(app_id, user["username"], user["role"], f"Revised copy of the order could not be made: {e}")
+        notify_teacher(a, f"Approved leave changed: {a['type_name']}", f"Now {a['start']} to {a['end']} ({a['days']:g} day(s)). {body.comment}")
+        return L.app_detail(app_id)
 
     @r.post("/api/leave/apps/{app_id}/substitute")
     def app_sub(app_id: int, body: SubIn, user: dict = Depends(staff_only)):
@@ -494,9 +1011,18 @@ def build_router(H: Helpers) -> APIRouter:
             if not s:
                 raise HTTPException(404, "Unknown faculty member.")
             name = s["name"]
-        wrap(lambda: L.set_substitute(app_id, body.date, body.period, body.key, name, user["username"], confirm=a["status"] == "approved"))
-        if body.key and a["status"] == "approved":
-            L.notify(L.teacher_user_ids(body.key), "Class arrangement", f"Please take a class on {body.date} period {body.period + 1} for {a['teacher_name']}.", "#/")
+        old = next((x for x in a["substitutes"] if x["date"] == body.date and x["period"] == body.period), None)
+        with allot_lock:  # check and save together
+            if body.key:
+                wrap(lambda: validate_manual(a, body.date, body.period, body.key))
+            wrap(lambda: L.set_substitute(app_id, body.date, body.period, body.key, name, user["username"], confirm=a["status"] == "approved"))
+        if a["status"] == "approved":
+            what = f"{body.date} {(json.loads(old['info']) if old else {}).get('periods_text', '')} {old['label'] if old else ''} ({old['sections'] if old else ''})"
+            if body.key and (not old or (old["substitute_key"] or "").lower() != body.key.lower()):
+                L.notify(L.teacher_user_ids(body.key), "Class arrangement", f"Please take {what} for {a['teacher_name']}.", "#/leave")
+                mail_teacher_key(body.key, f"Class arrangement: {a['teacher_name']}", "Class arrangement", [f"Please take this for {a['teacher_name']}:", what], [], app_id, "arrangement")
+            if old and old["substitute_key"] and old["substitute_key"].lower() != (body.key or "").lower():
+                L.notify(L.teacher_user_ids(old["substitute_key"]), "Class arrangement changed", f"You no longer need to take {what} for {a['teacher_name']}.", "#/leave")
         return L.app_detail(app_id)
 
     @r.post("/api/leave/apps/{app_id}/regenerate")
@@ -558,7 +1084,7 @@ def build_router(H: Helpers) -> APIRouter:
             raise HTTPException(403, "That faculty member is outside your departments.")
         st = L.get_settings()
         types = L.list_types()
-        return {"staff": s, "accounts": L.accounts_for(s["key"], s["cadre"], st, types=types), "ledger": L.ledger(s["key"]),
+        return {"staff": s, "accounts": L.accounts_for(s["key"], s["cadre"], st, types=types) + L.later_accounts(s["key"], s["cadre"], st, types=types), "ledger": L.ledger(s["key"]),
                 "apps": L.list_apps(teacher=s["key"], limit=500)}
 
     @r.post("/api/leave/balances/{key}/adjust")
@@ -641,7 +1167,17 @@ def build_router(H: Helpers) -> APIRouter:
         old = L.get_settings()
         L.save_settings(body)
         store.audit(user["username"], "leave_settings_changed", {"before": old.model_dump(), "after": body.model_dump()})
+        if (old.weekly_offs, old.off_saturdays) != (body.weekly_offs, body.off_saturdays):
+            calendar_changed(None, None, user["username"])
         return body
+
+    def calendar_changed(a: Optional[str], b: Optional[str], actor: str) -> None:
+        """Holidays / weekly offs changed: recount the days of leave they touch, then re-check every arrangement."""
+        try:
+            L.recount_calendar(a, b, actor)
+        except Exception as e:
+            print(f"recount failed: {e}", flush=True)
+        reconcile(None, actor, a, b)
 
     @r.get("/api/leave/holidays")
     def holidays(year: Optional[int] = None, _: dict = Depends(staff_only)):
@@ -650,6 +1186,7 @@ def build_router(H: Helpers) -> APIRouter:
     @r.post("/api/leave/holidays")
     def holiday_add(body: HolidayIn, user: dict = Depends(config_only)):
         wrap(lambda: L.add_holiday(body.date, body.name, user["username"]))
+        calendar_changed(body.date, body.date, user["username"])
         return L.list_holidays()
 
     @r.post("/api/leave/holidays/bulk")
@@ -669,11 +1206,16 @@ def build_router(H: Helpers) -> APIRouter:
                 added += 1
             except L.LeaveError:
                 bad.append(line)
+        if added:
+            calendar_changed(None, None, user["username"])
         return {"added": added, "bad": bad, "holidays": L.list_holidays()}
 
     @r.delete("/api/leave/holidays/{hid}")
     def holiday_del(hid: int, user: dict = Depends(config_only)):
+        row = next((h for h in L.list_holidays() if h["id"] == hid), None)
         L.delete_holiday(hid, user["username"])
+        if row:
+            calendar_changed(row["date"], row["date"], user["username"])
         return L.list_holidays()
 
     @r.get("/api/leave/blackouts")
@@ -707,6 +1249,7 @@ def build_router(H: Helpers) -> APIRouter:
         "applications": "Leave applications", "individual": "Individual leave history", "department": "Department-wise leave utilisation",
         "type": "Leave type-wise utilisation", "monthly": "Monthly leave report", "annual": "Annual leave report (faculty × leave type)",
         "pending": "Pending leave applications", "rejected": "Rejected leave applications", "lwp": "Leave without pay", "low_balance": "Faculty with low leave balance",
+        "substitutes": "Substitution duty by teacher", "arrangements": "Class arrangements (who covered whom)",
     }
 
     def report_data(kind: str, user: dict, dept: str, teacher: str, type_: str, start: str, end: str, status: str) -> tuple[str, str, list[str], list[list]]:
@@ -721,6 +1264,32 @@ def build_router(H: Helpers) -> APIRouter:
                 raise HTTPException(403, "That department is outside your scope.")
             deps = [dept]
         sub = f"{L.parse_date(start).strftime('%d-%m-%Y')} to {L.parse_date(end).strftime('%d-%m-%Y')}" + (f" · {dept}" if dept else "") + (f" · {type_}" if type_ else "")
+        if kind in ("substitutes", "arrangements"):
+            title = REPORTS[kind]
+            with store.conn() as c:
+                got = [dict(x) for x in c.execute(
+                    "SELECT s.*, a.teacher_name, a.teacher_key, a.department FROM leave_subs s JOIN leave_apps a ON a.id = s.app_id "
+                    "WHERE a.status='approved' AND s.status='confirmed' AND s.date BETWEEN ? AND ? ORDER BY s.date, s.start_min, s.period", (start, end)).fetchall()]
+            got = [x for x in got if (not deps or x["department"] in deps or not x["department"]) and (not teacher or teacher.lower() in (x["teacher_key"].lower(), (x["substitute_key"] or "").lower()))]
+            if kind == "arrangements":
+                out = []
+                for x in got:
+                    info = json.loads(x.get("info") or "{}")
+                    out.append([dt.date.fromisoformat(x["date"]).strftime("%d-%m-%Y"), info.get("day", ""), info.get("periods_text", ""), info.get("time", ""), x["label"], x["sections"],
+                                x["teacher_name"], x["substitute_name"] or "", "Automatic" if x["source"] == "auto" else "Chosen by hand"])
+                return title, sub, ["Date", "Day", "Period", "Time", "Class / duty", "Section(s)", "Absent teacher", "Covered by", "How"], out
+            agg = defaultdict(lambda: {"name": "", "classes": 0, "exams": 0, "periods": 0, "auto": 0})
+            for x in got:
+                a_ = agg[x["substitute_key"].lower()]
+                a_["name"] = x["substitute_name"] or x["substitute_key"]
+                if x["kind"] == "exam":
+                    a_["exams"] += 1
+                else:
+                    a_["classes"] += 1
+                    a_["periods"] += x["duration"] or 1
+                a_["auto"] += 1 if x["source"] == "auto" else 0
+            return title, sub, ["Teacher", "Classes covered", "Periods", "Exam duties covered", "Allotted automatically"], \
+                [[v["name"], str(v["classes"]), float(v["periods"]), str(v["exams"]), str(v["auto"])] for v in sorted(agg.values(), key=lambda v: (-(v["classes"] + v["exams"]), v["name"]))]
         stat = {"pending": ["pending", "clarification"], "rejected": ["rejected"], "lwp": ["approved"]}.get(kind)
         if kind in ("applications", "individual") and status:
             stat = [s for s in status.split(",") if s]
@@ -849,5 +1418,140 @@ def build_router(H: Helpers) -> APIRouter:
         buf = io.BytesIO()
         wb.save(buf)
         return buf.getvalue()
+
+    # ------------------------------------------------------------ class arrangements
+
+    @r.get("/api/leave/arrangements")
+    def arrangements(date: str = "", user: dict = Depends(staff_only)):
+        d = L.parse_date(date) if date else dt.date.today()
+        deps = scope_deps(user)
+        rows = []
+        for x in L.day_arrangements(d.isoformat()):
+            if deps and x["department"] not in deps:
+                continue
+            x["info"] = json.loads(x.get("info") or "{}")
+            rows.append(x)
+        away = [x for x in L.on_leave(d.isoformat())]
+        return {"date": d.isoformat(), "weekday": d.strftime("%A"), "rows": rows, "on_leave": away,
+                "unfilled": sum(1 for x in rows if not x["substitute_key"]), "institution": L.get_settings().letterhead.institution}
+
+    @r.get("/api/leave/me/covers")
+    def my_covers(days: int = 90, user: dict = Depends(current_user)):
+        s = me_staff(user)
+        today = dt.date.today()
+        rows = L.cover_rows(s["key"], today.isoformat(), (today + dt.timedelta(days=max(1, min(days, 366)))).isoformat())
+        for x in rows:
+            x["info"] = json.loads(x.get("info") or "{}")
+        return rows
+
+    def _set_email(uid: int, email: str, actor: dict) -> dict:
+        email = (email or "").strip()
+        if email and not mailer.valid_address(email):
+            raise HTTPException(400, "That is not an e-mail address.")
+        store.set_email(uid, email)
+        store.audit(actor["username"], "email_set", {"user": uid})
+        return {"email": email}
+
+    @r.put("/api/leave/me/email")
+    def my_email(body: EmailIn, user: dict = Depends(current_user)):
+        return _set_email(user["id"], body.email, user)
+
+    @r.put("/api/users/{uid}/email")
+    def user_email(uid: int, body: EmailIn, user: dict = Depends(staff_only)):
+        # an address receives the approval links, so only its owner or the super admin may set it
+        if uid != user["id"] and user["role"] != "superadmin":
+            raise HTTPException(403, "Only the super admin can set another person's e-mail address.")
+        if not store.get_user_by_id(uid):
+            raise HTTPException(404, "No such user.")
+        return _set_email(uid, body.email, user)
+
+    # ------------------------------------------------------------ mail settings and the one-click page
+
+    def mail_state() -> dict:
+        accounts = [{"id": u["id"], "username": u["username"], "role": u["role"], "email": u.get("email", ""), "departments": L.user_departments(u)}
+                    for u in store.list_users_full() if u["role"] in ("admin", "principal", "superadmin")]
+        return {"settings": mailer.public(), "accounts": accounts, "log": mailer.recent(80)}
+
+    @r.get("/api/leave/mail")
+    def mail_get(_: dict = Depends(config_only)):
+        return mail_state()
+
+    @r.put("/api/leave/mail")
+    def mail_put(body: mailer.MailConfig, user: dict = Depends(config_only)):
+        if body.public_url and not body.public_url.lower().startswith(("http://", "https://")):
+            raise HTTPException(400, "The website address must start with https://")
+        mailer.save(body)
+        store.audit(user["username"], "mail_settings_changed", {"host": body.host, "enabled": body.enabled})
+        return mail_state()
+
+    @r.post("/api/leave/mail/test")
+    def mail_test(body: MailTest, _: dict = Depends(config_only)):
+        ok, msg = mailer.test_message(body.to.strip())
+        return {"ok": ok, "message": msg, "log": mailer.recent(30)}
+
+    def _mail_page(title: str, lines: list[str], form: str = "", status: int = 200) -> HTMLResponse:
+        import html as _h
+        body = "".join(f"<p>{_h.escape(x)}</p>" for x in lines)
+        page = (f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{_h.escape(title)}</title>'
+                '<style>body{font-family:Segoe UI,Arial,sans-serif;background:#eef1f5;margin:0;color:#222}header{background:#1f3b66;color:#fff;padding:14px 22px;font-size:16px}'
+                'main{max-width:560px;margin:26px auto;background:#fff;border:1px solid #cfd6df;padding:22px}h1{font-size:18px;color:#1f3b66;margin:0 0 12px}'
+                'p{line-height:1.5;margin:0 0 10px}dt{color:#555;float:left;clear:left;width:120px}dd{margin:0 0 6px 130px;font-weight:600}'
+                'button{padding:9px 24px;background:#1f3b66;color:#fff;border:0;font-size:14px;cursor:pointer}button.red{background:#9b1c1c}textarea{width:100%;box-sizing:border-box;padding:7px;font:inherit}'
+                '</style></head><body><header>PDA Timetable &middot; Leave</header><main>'
+                f'<h1>{_h.escape(title)}</h1>{body}{form}</main></body></html>')
+        return HTMLResponse(page, status_code=status)
+
+    def _mail_target(token: str):
+        d = mailer.read_action_token(token)
+        if not d:
+            return None, None, _mail_page("This link is not valid", ["The link has expired or was copied incompletely. Open the timetable system and decide the application there."], status=400)
+        app, user = L.get_app(d["a"]), store.get_user_by_id(d["u"])
+        if not app or not user:
+            return None, None, _mail_page("Application not found", ["This leave application no longer exists."], status=404)
+        if app["revision"] != d["r"] or not L.can_act(app, user):
+            return None, None, _mail_page("Already dealt with", [f"The application of {app['teacher_name']} has been decided or changed since this mail was sent.", "Open the timetable system to see its present state."], status=409)
+        return d, (app, user), None
+
+    @r.get("/leave-mail/{token}")
+    def mail_link(token: str):
+        d, got, err = _mail_target(token)
+        if err:
+            return err
+        app, user = got
+        import html as _h
+        facts = "".join(f"<dt>{_h.escape(k)}</dt><dd>{_h.escape(v)}</dd>" for k, v in app_facts(app))
+        if d["k"] == "approve":
+            form = f'<dl>{facts}</dl><form method="post"><button type="submit">Approve this leave</button></form>'
+            head = f"Approve the leave of {app['teacher_name']}?"
+        else:
+            form = (f'<dl>{facts}</dl><form method="post"><p><label>Reason for rejecting (the teacher will read it)</label></p>'
+                    '<textarea name="reason" rows="3" minlength="5" maxlength="500" required></textarea><p><button class="red" type="submit">Reject this leave</button></p></form>')
+            head = f"Reject the leave of {app['teacher_name']}?"
+        return _mail_page(head, [f"You are deciding as {user['username']}."], form)
+
+    @r.post("/leave-mail/{token}")
+    def mail_decide(token: str, reason: str = Form("")):
+        d, got, err = _mail_target(token)
+        if err:
+            return err
+        app, user = got
+        try:
+            if d["k"] == "approve":
+                res = L.approve(app["id"], app["revision"], user, "Approved from the e-mail link")
+                out = finish_approval(app["id"], user, res)
+                store.audit(user["username"], "leave_mail_approve", {"app": app["id"]})
+                arr = out.get("arrangement") or {}
+                lines = ["The leave is approved and the teacher has been told."] if res["final"] else ["Recommended and forwarded to the principal."]
+                if res["final"] and arr.get("slots"):
+                    lines.append(f"{arr['assigned']} of {arr['slots']} class(es)/duties were given to free colleagues automatically." + (f" {arr['unfilled']} need your decision in the application." if arr["unfilled"] else ""))
+                return _mail_page("Approved", lines)
+            if len(reason.strip()) < 5:
+                return _mail_page("Reason needed", ["Go back and write the reason (at least 5 characters)."], status=400)
+            a = L.reject(app["id"], app["revision"], user, reason.strip())
+            notify_teacher(a, f"Leave not approved: {a['type_name']}", f"{a['start']} to {a['end']}. Reason: {reason.strip()}")
+            store.audit(user["username"], "leave_mail_reject", {"app": app["id"]})
+            return _mail_page("Rejected", ["The leave is rejected and the teacher has been told the reason."])
+        except (L.LeaveError, store.Conflict) as e:
+            return _mail_page("Not done", [str(e)], status=409)
 
     return r

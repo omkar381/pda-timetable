@@ -370,7 +370,21 @@ def _lab_staff(data: TermData) -> set[str]:
     return {t.id for t in data.teachers if t.cadre.strip().lower() in LAB_CADRES}
 
 
-def assign_people(data: TermData, plan: TestPlan, only: Optional[set[str]] = None) -> dict[str, RowPeople]:
+LUNCH_MIN = 13 * 60
+
+
+def _unavailable(away, busy, plan: TestPlan, t: str, iv: tuple) -> bool:
+    """Approved leave (half-day aware) or a class that is not suspended by this test (another semester) at that time."""
+    date = plan.dates[iv[0]] if 0 <= iv[0] < len(plan.dates) else None
+    if date is None:
+        return False
+    for h in (away or {}).get((t, date), ()):
+        if not h or (h == "FN" and iv[1] < LUNCH_MIN) or (h == "AN" and iv[1] >= LUNCH_MIN):
+            return True
+    return bool(busy and busy(t, date, iv[1], iv[2]))
+
+
+def assign_people(data: TermData, plan: TestPlan, only: Optional[set[str]] = None, away=None, busy=None) -> dict[str, RowPeople]:
     """Concerned staff + invigilators for every section row, fewest duties first.
 
     With ``only`` (paper keys) the other rows keep their people and are treated as busy."""
@@ -378,7 +392,7 @@ def assign_people(data: TermData, plan: TestPlan, only: Optional[set[str]] = Non
     secs = {s.id: s for s in data.sections}
     lab = _lab_staff(data)
     excluded = set(plan.exclude)
-    busy: dict[str, list[tuple]] = defaultdict(list)
+    busy_iv: dict[str, list[tuple]] = defaultdict(list)
     duties: dict[str, int] = defaultdict(int)
     day_duties: dict[tuple[str, int], int] = defaultdict(int)
     people: dict[str, RowPeople] = {}
@@ -397,7 +411,7 @@ def assign_people(data: TermData, plan: TestPlan, only: Optional[set[str]] = Non
                 kept = plan.people[key]
                 people[key] = kept
                 for t in ([kept.staff] if kept.staff else []) + kept.invig:
-                    busy[t].append(iv)
+                    busy_iv[t].append(iv)
                     duties[t] += 1
                     day_duties[(t, d)] += 1
             else:
@@ -408,25 +422,25 @@ def assign_people(data: TermData, plan: TestPlan, only: Optional[set[str]] = Non
         need = max(1, len(section_rooms(data, sec)))
         row = RowPeople()
         for t in r.staff:
-            if t in excluded or any(_overlap(iv, b) for b in busy[t]):
+            if t in excluded or any(_overlap(iv, b) for b in busy_iv[t]) or _unavailable(away, busy, plan, t, iv):
                 continue
             row.staff = t
             break
         if row.staff:
-            busy[row.staff].append(iv)
+            busy_iv[row.staff].append(iv)
             duties[row.staff] += 1
             day_duties[(row.staff, iv[0])] += 1
             need -= 1
         taken = set(r.staff)
         while need > 0:
-            cands = [t for t in pool if t.id not in taken and not any(_overlap(iv, b) for b in busy[t.id])]
+            cands = [t for t in pool if t.id not in taken and not any(_overlap(iv, b) for b in busy_iv[t.id]) and not _unavailable(away, busy, plan, t.id, iv)]
             if not cands:
                 break
             cands.sort(key=lambda t: (duties[t.id], day_duties[(t.id, iv[0])], t.short or t.name))
             t = cands[0].id
             row.invig.append(t)
             taken.add(t)
-            busy[t].append(iv)
+            busy_iv[t].append(iv)
             duties[t] += 1
             day_duties[(t, iv[0])] += 1
             need -= 1
@@ -434,18 +448,18 @@ def assign_people(data: TermData, plan: TestPlan, only: Optional[set[str]] = Non
     return people
 
 
-def generate(data: TermData, plan: TestPlan) -> tuple[TestPlan, list[str]]:
+def generate(data: TermData, plan: TestPlan, away=None, busy=None) -> tuple[TestPlan, list[str]]:
     slots, msgs = schedule(data, plan)
     plan = plan.model_copy(update={"slots": slots, "people": {}})
     if slots:
-        plan.people = assign_people(data, plan)
+        plan.people = assign_people(data, plan, away=away, busy=busy)
     return plan, msgs
 
 
 # ------------------------------------------------------------------ rows, checks
 
 
-def build(data: TermData, plan: TestPlan) -> dict:
+def build(data: TermData, plan: TestPlan, holidays=()) -> dict:
     """Everything the page, the PDF and the Excel need."""
     ps = papers(data, plan.semesters)
     secs = {s.id: s for s in data.sections}
@@ -493,7 +507,20 @@ def build(data: TermData, plan: TestPlan) -> dict:
                            time_text=f"{fmt_time(t.start)} to {fmt_time(t.end)}", iv=interval(plan, sec.semester, d, s))
             rows.append(row)
 
+    for r in rows:  # people who are no longer in the faculty list cannot hold a duty
+        ghosts = [t for t in ([r["staff"]] if r["staff"] else []) + r["invig"] if t not in tch]
+        if ghosts:
+            issue("error", f"{r['class']} {r['subject']}: a duty is assigned to someone who is no longer in the faculty list. Choose another person.", [r["key"]])
+            if r["staff"] not in tch:
+                r["staff"], r["staff_name"] = None, ""
+            r["invig"] = [t for t in r["invig"] if t in tch]
+            r["invig_names"] = [tname(t) for t in r["invig"]]
     placed = [r for r in rows if r["slot"] is not None]
+    for d_ in plan.dates:  # the calendar of the leave module knows the college holidays
+        if d_ in holidays:
+            on = [r["key"] for r in placed if r["date"] == d_]
+            if on:
+                issue("error", f"{len(on)} paper(s) are fixed on {fmt_date(d_)}, which is a declared holiday. Move them to a working day.", on)
     # a section writes one paper per session, at most max_per_day a day
     per_cell = defaultdict(list)
     per_day = defaultdict(list)

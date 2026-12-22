@@ -80,7 +80,7 @@ def warm_up() -> None:
     except Exception:
         pass
 
-VERSION = "2.5.2"
+VERSION = "2.7.0"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
@@ -172,6 +172,8 @@ def current_user(request: Request) -> dict:
         user = store.get_user_by_id(uid) if uid else None
     if not user:
         raise HTTPException(401, "Please log in.")
+    if not user.get("active", 1):
+        raise HTTPException(401, "This account has been deactivated.")
     # faculty accounts see only their own timetable and duties
     if user["role"] == "faculty" and not any(request.url.path.startswith(p) for p in FACULTY_PATHS):
         raise HTTPException(403, "Faculty accounts can only open My timetable and Take a leave.")
@@ -206,6 +208,8 @@ def login(body: LoginIn, request: Request):
         login_throttle.fail(key)
         time.sleep(0.5)
         raise HTTPException(401, "Wrong username or password.")
+    if not user.get("active", 1):
+        raise HTTPException(403, "This account has been deactivated. Ask the HOD.")
     login_throttle.ok(key)
     request.session.clear()
     request.session["uid"] = user["id"]
@@ -281,6 +285,7 @@ def add_user(body: UserIn, user: dict = Depends(need("admin"))):
 
 
 class UserPatch(BaseModel):
+    active: Optional[bool] = None
     password: Optional[str] = None
     role: Optional[str] = None
     username: Optional[str] = Field(None, min_length=2, max_length=60, pattern=r"^[A-Za-z0-9_.@-]+$")
@@ -300,9 +305,15 @@ def patch_user(uid: int, body: UserPatch, user: dict = Depends(need("admin"))):
             raise HTTPException(400, "Faculty accounts stay faculty accounts. Create a separate staff account instead.")
         if not auth.can_manage(user, body.role) or target["id"] == user["id"]:
             raise HTTPException(403, "You cannot give this role.")
-        if target["role"] == "superadmin" and store.role_count("superadmin") <= 1:
+        if target["role"] == "superadmin" and target.get("active", 1) and store.role_count("superadmin") <= 1:
             raise HTTPException(400, "There must be at least one super admin.")
         store.set_role(uid, body.role)
+    if body.active is not None and body.active != bool(target.get("active", 1)):
+        if target["id"] == user["id"]:
+            raise HTTPException(400, "You cannot deactivate your own account.")
+        if not body.active and target["role"] == "superadmin" and sum(1 for u in store.list_users() if u["role"] == "superadmin" and u["active"]) <= 1:
+            raise HTTPException(400, "There must be at least one active super admin.")
+        store.set_user_active(uid, body.active)
     if body.username and body.username.lower() != target["username"].lower():
         if store.get_user(body.username):
             raise HTTPException(400, "That username exists.")
@@ -314,7 +325,7 @@ def patch_user(uid: int, body: UserPatch, user: dict = Depends(need("admin"))):
             raise HTTPException(400, str(e))
         # a reset password must be changed at the next login (except your own)
         store.set_password(uid, auth.hash_password(body.password), must_change=target["id"] != user["id"])
-    store.audit(user["username"], "user_changed", {"user": target["username"], "new_username": body.username, "role": body.role, "password": bool(body.password)})
+    store.audit(user["username"], "user_changed", {"user": target["username"], "new_username": body.username, "role": body.role, "password": bool(body.password), "active": body.active})
     return {"ok": True}
 
 
@@ -327,7 +338,7 @@ def del_user(uid: int, user: dict = Depends(need("admin"))):
         raise HTTPException(400, "You cannot delete yourself.")
     if not auth.can_manage(user, target["role"]):
         raise HTTPException(403, "Only the super admin can delete this account.")
-    if target["role"] == "superadmin" and store.role_count("superadmin") <= 1:
+    if target["role"] == "superadmin" and target.get("active", 1) and store.role_count("superadmin") <= 1:
         raise HTTPException(400, "There must be at least one super admin.")
     store.delete_user(uid)
     store.audit(user["username"], "user_deleted", {"username": target["username"]})
@@ -413,6 +424,11 @@ def save_term(tid: int, body: TermDataIn, user: dict = Depends(need("editor"))):
         return JSONResponse({"detail": "Some values are not valid.", "errors": errs}, status_code=422)
     rev = store.save_term_data(tid, data.model_dump(), body.revision)
     store.audit(user["username"], "data_saved", {"term": tid})
+    _prune_exam_people(tid, data)
+    for t in store.list_timetables(tid):
+        if t["published"]:
+            _refresh_snapshot(t["id"], data)
+    reconcile(tid, user["username"])
     issues = check_data(data)
     return {"revision": rev, "issues": issues_json(issues), "counts": counts(issues)}
 
@@ -429,11 +445,35 @@ def rename_term(tid: int, body: RenameIn, user: dict = Depends(need("editor"))):
     return {"ok": True}
 
 
+class EffectiveIn(BaseModel):
+    start: Optional[str] = None
+    end: Optional[str] = None
+
+
+@app.put("/api/terms/{tid}/effective")
+def term_effective(tid: int, body: EffectiveIn, user: dict = Depends(need("admin"))):
+    """The dates this term's timetable is in force (e.g. 2027-01-04 to 2027-05-28). Leave arrangements use the term in force on each date."""
+    import datetime as _d
+    load_term(tid)
+    try:
+        a = _d.date.fromisoformat(body.start) if body.start else None
+        b = _d.date.fromisoformat(body.end) if body.end else None
+    except ValueError:
+        raise HTTPException(400, "Dates must be YYYY-MM-DD.")
+    if a and b and b < a:
+        raise HTTPException(400, "The end date is before the start date.")
+    store.set_term_dates(tid, a.isoformat() if a else None, b.isoformat() if b else None)
+    store.audit(user["username"], "term_effective_dates", {"term": tid, "start": body.start, "end": body.end})
+    reconcile(tid, user["username"])
+    return {"ok": True}
+
+
 @app.delete("/api/terms/{tid}")
 def delete_term(tid: int, user: dict = Depends(need("admin"))):
     t, _ = load_term(tid)
     store.delete_term(tid)
     store.audit(user["username"], "term_deleted", {"term": tid, "name": t["name"]})
+    reconcile(None, user["username"])
     return {"ok": True}
 
 
@@ -648,6 +688,58 @@ def full_check(data: TermData, tt: dict):
     return flats, issues, entries
 
 
+def _blocking_errors(data: TermData, tt: dict) -> list[str]:
+    """Mandatory-rule errors of a timetable (the same checks the editor sees). Used as the gate for Final and publication."""
+    _, issues, _ = full_check(data, tt)
+    return [i.message for i in issues if i.severity == "error"]
+
+
+def _gate(tt: dict, what: str) -> None:
+    _, data = load_term(tt["term_id"])
+    errs = _blocking_errors(data, tt)
+    if errs:
+        more = f" (and {len(errs) - 5} more)" if len(errs) > 5 else ""
+        raise HTTPException(409, f"This timetable cannot be {what} because it breaks mandatory rules: " + " | ".join(errs[:5]) + more)
+
+
+def _snapshot(data: TermData, tt: dict) -> dict:
+    flats, _, _ = tt_flats(data, tt)
+    return {
+        "title": tt["name"],
+        "status": tt["status"],
+        "published_at": time.time(),
+        "settings": data.settings.model_dump(),
+        "sections": [{"id": s.id, "name": s.name} for s in data.sections],
+        "teachers": [{"id": t.id, "name": t.name, "short": t.short} for t in data.teachers],
+        "rooms": [{"id": r.id, "name": r.name} for r in data.rooms],
+        "subjects": [{"id": s.id, "code": s.code, "short": s.short, "name": s.name} for s in data.subjects],
+        "flats": [flat_dict(f) for f in flats],
+        "college": college_matrix(data, flats),
+    }
+
+
+RECONCILE: dict = {}
+
+
+def reconcile(term_id: Optional[int], actor: str = "system") -> None:
+    """After any change that can alter classes, exams or the calendar, re-check every future arrangement of approved leave."""
+    fn = RECONCILE.get("fn")
+    if fn:
+        try:
+            fn(term_id, actor)
+        except Exception as e:  # never fail the user's save because of the follow-up check
+            print(f"reconcile failed: {e}", flush=True)
+
+
+def _refresh_snapshot(ttid: int, data: Optional[TermData] = None) -> None:
+    """A published timetable that is edited must not leave the public page on an older version."""
+    tt = store.get_timetable(ttid)
+    if tt and tt["published"]:
+        if data is None:
+            _, data = load_term(tt["term_id"])
+        store.set_snapshot(ttid, _snapshot(data, tt))
+
+
 @app.get("/api/terms/{tid}/timetables")
 def list_tts(tid: int, _: dict = Depends(current_user)):
     load_term(tid)
@@ -808,24 +900,47 @@ def patch_tt(ttid: int, body: TTPatch, user: dict = Depends(need("editor"))):
             raise HTTPException(400, "Status must be draft, tentative or final.")
         if (body.status == "final" or tt["status"] == "final") and auth.RANK.get(user["role"], 0) < auth.RANK["admin"]:
             raise HTTPException(403, "Only the HOD (admin) can approve a timetable as Final or withdraw the approval.")
+        if body.status == "final" and tt["status"] != "final":
+            _gate(tt, "approved as Final")
         fields["status"] = body.status
         meta = {k: v for k, v in tt["meta"].items()}
         if body.status == "final":
             meta["approved_by"], meta["approved_at"] = user["username"], time.time()
+            meta.pop("superseded_by", None)
         else:
             meta.pop("approved_by", None)
             meta.pop("approved_at", None)
         fields["meta"] = meta
     rev = store.update_timetable(ttid, body.revision, **fields)
-    store.audit(user["username"], "timetable_changed", {"timetable": ttid, **fields})
+    store.audit(user["username"], "timetable_changed", {"timetable": ttid, **{k: v for k, v in fields.items() if k != "meta"}})
+    if fields.get("status") == "final":
+        # only one Final timetable per term: the earlier one is superseded (back to Tentative)
+        for other in store.list_timetables(tt["term_id"]):
+            if other["id"] != ttid and other["status"] == "final":
+                o = store.get_timetable(other["id"])
+                om = dict(o["meta"])
+                om.pop("approved_by", None)
+                om.pop("approved_at", None)
+                om["superseded_by"] = ttid
+                store.update_timetable(other["id"], o["revision"], status="tentative", meta=om)
+                store.audit(user["username"], "timetable_superseded", {"timetable": other["id"], "by": ttid})
+                _refresh_snapshot(other["id"])
+    if "status" in fields or body.name:
+        _refresh_snapshot(ttid)
+    reconcile(tt["term_id"], user["username"])
     return {"revision": rev}
 
 
 @app.delete("/api/timetables/{ttid}")
 def del_tt(ttid: int, user: dict = Depends(need("editor"))):
     tt = load_tt(ttid)
+    if tt["status"] == "final":
+        raise HTTPException(409, "This is the approved Final timetable. The HOD must withdraw its approval (set it back to Tentative) before it can be deleted.")
+    if tt["published"]:
+        raise HTTPException(409, "This timetable is published. Unpublish it before deleting it.")
     store.delete_timetable(ttid)
     store.audit(user["username"], "timetable_deleted", {"timetable": ttid, "name": tt["name"]})
+    reconcile(tt["term_id"], user["username"])
     return {"ok": True}
 
 
@@ -990,6 +1105,8 @@ def patch_entry(ttid: int, idx: int, body: EntryPatch, user: dict = Depends(need
     meta = _push_undo(tt)
     rev = store.update_timetable(ttid, body.revision, entries=[x.model_dump() for x in entries], meta=meta)
     store.audit(user["username"], "entry_changed", {"timetable": ttid, "entry": idx, **{k: v for k, v in upd.items()}})
+    _refresh_snapshot(ttid, data)
+    reconcile(tt["term_id"], user["username"])
     return {"revision": rev}
 
 
@@ -1003,6 +1120,8 @@ def delete_entry(ttid: int, idx: int, revision: int, user: dict = Depends(need("
     entries.pop(idx)
     rev = store.update_timetable(ttid, revision, entries=entries, meta=_push_undo(tt))
     store.audit(user["username"], "entry_deleted", {"timetable": ttid, "entry": idx})
+    _refresh_snapshot(ttid)
+    reconcile(tt["term_id"], user["username"])
     return {"revision": rev}
 
 
@@ -1037,6 +1156,8 @@ def undo(ttid: int, body: RevIn, user: dict = Depends(need("editor"))):
     meta["undo"] = stack
     rev = store.update_timetable(ttid, body.revision, entries=prev, meta=meta)
     store.audit(user["username"], "undo", {"timetable": ttid})
+    _refresh_snapshot(ttid)
+    reconcile(tt["term_id"], user["username"])
     return {"revision": rev}
 
 
@@ -1220,23 +1341,13 @@ def publish(ttid: int, body: PublishIn, user: dict = Depends(need("editor"))):
     _, data = load_term(tt["term_id"])
     fields: dict[str, Any] = {"published": 1 if body.published else 0}
     if body.published:
-        flats, _, _ = tt_flats(data, tt)
-        fields["snapshot"] = {
-            "title": tt["name"],
-            "status": tt["status"],
-            "published_at": time.time(),
-            "settings": data.settings.model_dump(),
-            "sections": [{"id": s.id, "name": s.name} for s in data.sections],
-            "teachers": [{"id": t.id, "name": t.name, "short": t.short} for t in data.teachers],
-            "rooms": [{"id": r.id, "name": r.name} for r in data.rooms],
-            "subjects": [{"id": s.id, "code": s.code, "short": s.short, "name": s.name} for s in data.subjects],
-            "flats": [flat_dict(f) for f in flats],
-            "college": college_matrix(data, flats),
-        }
+        _gate(tt, "published")
+        fields["snapshot"] = _snapshot(data, tt)
         if not tt.get("public_token"):
             fields["public_token"] = store.new_token()
     rev = store.update_timetable(ttid, body.revision, **fields)
     store.audit(user["username"], "published" if body.published else "unpublished", {"timetable": ttid})
+    reconcile(tt["term_id"], user["username"])
     return {"revision": rev, "token": fields.get("public_token") or tt.get("public_token")}
 
 
@@ -1285,14 +1396,25 @@ def faculty_accounts(tid: int, body: FacultyAccountsIn, user: dict = Depends(nee
 
 
 def _teacher_term(key: str):
-    """The most recently changed term that has this faculty member."""
-    k = (key or "").strip().lower()
+    """The term whose timetable this teacher follows today: in force by its dates, then without dates, then any with a timetable, then the newest."""
+    import datetime as _d
+    k, today = (key or "").strip().lower(), _d.date.today().isoformat()
+    best = None
     for t in store.list_terms():
-        term, data = load_term(t["id"])
+        try:
+            term, data = load_term(t["id"])
+        except HTTPException:  # one damaged old term must not take every teacher's page down
+            continue
         tch = next((x for x in data.teachers if (x.short or x.name).strip().lower() == k), None)
-        if tch:
-            return term, data, tch
-    return None, None, None
+        if not tch:
+            continue
+        a, b = t.get("effective_from"), t.get("effective_to")
+        has = store.in_force(store.list_timetables(t["id"])) is not None
+        force = 2 if (a or b) and (not a or a <= today) and (not b or today <= b) else 1 if not (a or b) else 0
+        rank = (has, force, t["id"])
+        if best is None or rank > best[0]:
+            best = (rank, term, data, tch)
+    return best[1:] if best else (None, None, None)
 
 
 @app.get("/api/my")
@@ -1304,7 +1426,7 @@ def my_timetable(user: dict = Depends(current_user)):
     if tch is None:
         return {"teacher": None, "message": "Your name is not in any term yet. Ask the HOD."}
     tts = store.list_timetables(term["id"])
-    pick = next((t for t in tts if t["status"] == "final"), None) or next((t for t in tts if t["published"]), None)
+    pick = store.in_force(tts)
     flats_out = []
     if pick:
         tt = load_tt(pick["id"])
@@ -1342,6 +1464,75 @@ def my_timetable(user: dict = Depends(current_user)):
 # --------------------------------------------------------------- CIE tests
 
 
+def _exam_context(term_id: int, data: TermData, semesters: list[str]):
+    """(away, busy) for the exam planner: approved leave of each teacher, and classes that an examination does NOT suspend
+    (classes of semesters that are not writing this test)."""
+    from .substitute import hm
+    import datetime as _dt
+    key2id = {(t.short or t.name).strip().lower(): t.id for t in data.teachers}
+    away: dict = defaultdict(list)
+    for a in leave.list_apps(status=["approved"], limit=100000):
+        tid_ = key2id.get(a["teacher_key"].lower())
+        if not tid_:
+            continue
+        x, e = _dt.date.fromisoformat(a["start"]), _dt.date.fromisoformat(a["end"])
+        while x <= e:
+            away[(tid_, x.isoformat())].append(a["half"] or "")
+            x += _dt.timedelta(days=1)
+    pick = _pick_timetable(term_id)
+    classes: dict = defaultdict(list)
+    if pick:
+        try:
+            flats, _, _ = tt_flats(data, load_tt(pick["id"]))
+            secs = {s.id: s for s in data.sections}
+            st = data.settings
+            spans = []
+            for i, p in enumerate(st.periods):
+                a, b = hm(p.start), hm(p.end)
+                spans.append((a, b) if a is not None and b is not None and b > a else (9 * 60 + i * 60, 10 * 60 + i * 60))
+            sems = {str(x) for x in semesters}
+            for f in flats:
+                if all(str(secs[x].semester) in sems for x in f.sections if x in secs) and f.sections:
+                    continue  # suspended by the examination
+                a = spans[min(f.period, len(spans) - 1)][0]
+                b = spans[min(len(spans) - 1, f.period + f.duration - 1)][1]
+                for t in f.teachers:
+                    classes[(t, f.day)].append((a, b))
+        except Exception:
+            classes = defaultdict(list)
+    days = [d.strip().lower()[:3] for d in data.settings.days]
+
+    def busy(t, iso, s0, e0):
+        wd = _dt.date.fromisoformat(iso).strftime("%a").lower()
+        if wd not in days:
+            return False
+        return any(a < e0 and s0 < b for a, b in classes.get((t, days.index(wd)), ()))
+    return away, busy
+
+
+def _prune_exam_people(term_id: int, data: TermData) -> None:
+    """A teacher who left the term cannot keep exam duties: remove them and give those papers to someone else."""
+    tids = {t.id for t in data.teachers}
+    for row in store.list_tests(term_id):
+        try:
+            plan = cie.TestPlan.model_validate(row["plan"])
+        except Exception:
+            continue
+        bad_papers = set()
+        for k, ppl in list(plan.people.items()):
+            ids = ([ppl.staff] if ppl.staff else []) + list(ppl.invig)
+            if any(t not in tids for t in ids):
+                bad_papers.add(k.split("|")[0])
+                plan.people.pop(k, None)
+        if bad_papers:
+            away, busy = _exam_context(term_id, data, plan.semesters)
+            plan.people = cie.assign_people(data, plan, only=bad_papers, away=away, busy=busy)
+            store.save_test(row["id"], row["revision"], plan.name, plan.model_dump())
+            store.audit("system", "exam_duties_reassigned", {"test": row["id"], "reason": "faculty removed"})
+
+
+
+
 class TestIn(BaseModel):
     name: str = Field("1st IA Test", min_length=1, max_length=80)
     dates: list[str] = Field(default_factory=list)
@@ -1375,7 +1566,7 @@ def load_test(test_id: int) -> tuple[dict, TermData, cie.TestPlan]:
 
 
 def _test_view(row: dict, data: TermData, plan: cie.TestPlan, messages=None) -> dict:
-    view = cie.build(data, plan)
+    view = cie.build(data, plan, holidays={h["date"] for h in leave.list_holidays()})
     return {
         "test": {"id": row["id"], "term_id": row["term_id"], "name": row["name"], "revision": row["revision"], "updated_at": row["updated_at"]},
         "plan": plan.model_dump(),
@@ -1401,9 +1592,12 @@ def list_tests(tid: int, _: dict = Depends(current_user)):
 @app.post("/api/terms/{tid}/tests")
 def create_test(tid: int, body: TestIn, user: dict = Depends(need("editor"))):
     _, data = load_term(tid)
-    plan, msgs = cie.generate(data, _plan_from(body, data))
+    p0 = _plan_from(body, data)
+    away, busy = _exam_context(tid, data, p0.semesters)
+    plan, msgs = cie.generate(data, p0, away=away, busy=busy)
     test_id = store.create_test(tid, plan.name, plan.model_dump())
     store.audit(user["username"], "test_created", {"term": tid, "test": test_id, "name": plan.name})
+    reconcile(tid, user["username"])
     row, data, plan = load_test(test_id)
     return _test_view(row, data, plan, msgs)
 
@@ -1425,11 +1619,13 @@ def save_test(test_id: int, body: TestSaveIn, user: dict = Depends(need("editor"
     plan = _plan_from(body, data)
     msgs: list[str] = []
     if body.regenerate:
-        plan, msgs = cie.generate(data, plan)
+        away, busy = _exam_context(row["term_id"], data, plan.semesters)
+        plan, msgs = cie.generate(data, plan, away=away, busy=busy)
     else:
         plan.slots, plan.people = old.slots, old.people
     rev = store.save_test(test_id, body.revision, plan.name, plan.model_dump())
     store.audit(user["username"], "test_changed", {"test": test_id, "regenerated": body.regenerate})
+    reconcile(row["term_id"], user["username"])
     row, data, plan = load_test(test_id)
     return _test_view(row, data, plan, msgs)
 
@@ -1449,9 +1645,11 @@ def move_paper(test_id: int, body: TestMoveIn, user: dict = Depends(need("editor
     if not (0 <= d < len(plan.dates) and 0 <= s < 6):
         raise HTTPException(400, "No such session.")
     plan.slots[body.paper] = [d, s]
-    plan.people = cie.assign_people(data, plan, only={body.paper})
+    away, busy = _exam_context(row["term_id"], data, plan.semesters)
+    plan.people = cie.assign_people(data, plan, only={body.paper}, away=away, busy=busy)
     store.save_test(test_id, body.revision, plan.name, plan.model_dump())
     store.audit(user["username"], "test_paper_moved", {"test": test_id, "paper": body.paper, "slot": body.slot})
+    reconcile(row["term_id"], user["username"])
     row, data, plan = load_test(test_id)
     return _test_view(row, data, plan)
 
@@ -1471,9 +1669,20 @@ def set_people(test_id: int, body: TestPeopleIn, user: dict = Depends(need("edit
         raise HTTPException(400, "Unknown faculty member.")
     if body.row not in {r["key"] for r in cie.build(data, plan)["rows"]}:
         raise HTTPException(400, "Unknown row.")
+    away, _b = _exam_context(row["term_id"], data, plan.semesters)
+    view_row = next((r for r in cie.build(data, plan)["rows"] if r["key"] == body.row), None)
+    if view_row and view_row.get("date"):
+        from .substitute import hm as _hm
+        s0 = _hm(view_row["start"])
+        for t in ([body.staff] if body.staff else []) + body.invig:
+            for h in away.get((t, view_row["date"]), ()):
+                if not h or (h == "FN" and s0 < cie.LUNCH_MIN) or (h == "AN" and s0 >= cie.LUNCH_MIN):
+                    nm = next((x.name for x in data.teachers if x.id == t), t)
+                    raise HTTPException(409, f"{nm} is on approved leave on {view_row['date']}; choose another person.")
     plan.people[body.row] = cie.RowPeople(staff=body.staff or None, invig=[t for t in dict.fromkeys(body.invig) if t])
     store.save_test(test_id, body.revision, plan.name, plan.model_dump())
     store.audit(user["username"], "test_people_changed", {"test": test_id, "row": body.row})
+    reconcile(row["term_id"], user["username"])
     row, data, plan = load_test(test_id)
     return _test_view(row, data, plan)
 
@@ -1483,6 +1692,7 @@ def delete_test(test_id: int, user: dict = Depends(need("editor"))):
     row, _, _ = load_test(test_id)
     store.delete_test(test_id)
     store.audit(user["username"], "test_deleted", {"test": test_id, "name": row["name"]})
+    reconcile(row["term_id"], user["username"])
     return {"ok": True}
 
 
@@ -1505,7 +1715,7 @@ def test_xlsx_export(test_id: int, _: dict = Depends(current_user)):
 def _pick_timetable(term_id: int) -> Optional[dict]:
     """The timetable everyone should follow: Final, else published, else the newest."""
     tts = store.list_timetables(term_id)
-    return (next((t for t in tts if t["status"] == "final"), None) or next((t for t in tts if t["published"]), None)
+    return (store.in_force(tts)
             or next((t for t in tts if t["kind"] == "generated"), None) or (tts[0] if tts else None))
 
 
@@ -1555,7 +1765,9 @@ def search_api(q: str = "", term: Optional[int] = None, day: Optional[int] = Non
 
 from .leave_api import Helpers, build_router  # noqa: E402
 
-app.include_router(build_router(Helpers(load_term, load_tt, tt_flats, current_user)))
+_leave_router = build_router(Helpers(load_term, load_tt, tt_flats, current_user))
+RECONCILE["fn"] = _leave_router.reconcile_fn
+app.include_router(_leave_router)
 
 
 @app.get("/sw.js")

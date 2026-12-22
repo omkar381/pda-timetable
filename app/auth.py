@@ -65,9 +65,10 @@ def ensure_accounts() -> Optional[str]:
     su_pw = os.environ.get("TT_SUPERADMIN_PASSWORD", "").strip() or DEFAULT_SUPERADMIN[1]
     ad_user = os.environ.get("TT_ADMIN_USER", DEFAULT_ADMIN[0]).strip() or DEFAULT_ADMIN[0]
     ad_pw = os.environ.get("TT_ADMIN_PASSWORD", "").strip() or DEFAULT_ADMIN[1]
-    store.create_user(su_user, hash_password(su_pw), "superadmin")
+    # a built-in default password must be changed at the first login; one given through the environment is the owner's own choice
+    store.create_user(su_user, hash_password(su_pw), "superadmin", must_change=not os.environ.get("TT_SUPERADMIN_PASSWORD", "").strip())
     if ad_user.lower() != su_user.lower():
-        store.create_user(ad_user, hash_password(ad_pw), "admin")
+        store.create_user(ad_user, hash_password(ad_pw), "admin", must_change=not os.environ.get("TT_ADMIN_PASSWORD", "").strip())
     return f"Created accounts: super admin '{su_user}', HOD admin '{ad_user}'."
 
 

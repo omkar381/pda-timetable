@@ -497,12 +497,12 @@ def check_flats(
         for (key, d), n in per_day.items():
             u = umap.get(key)
             if u and not u.group and n > u.max_per_day:
-                issues.append(Issue("warning", "same_day", f"{u.label} ({', '.join(nm.s(s) for s in u.sections)}) has {n} sessions on {grid.days[d]} (allowed {u.max_per_day}).", slots=[[d, 0]], section=u.sections[0] if u.sections else None))
+                issues.append(Issue("error", "same_day", f"{u.label} ({', '.join(nm.s(s) for s in u.sections)}) has {n} sessions on {grid.days[d]} (allowed {u.max_per_day}).", slots=[[d, 0]], section=u.sections[0] if u.sections else None))
         if st.lab_blocks_on_different_days:
             for (g, d), n in grp_day.items():
                 if n > 1:
                     sec_id = g.split("|")[0]
-                    issues.append(Issue("warning", "lab_same_day", f"Section {nm.s(sec_id)}: {n} blocks of the same lab group on {grid.days[d]}.", section=sec_id))
+                    issues.append(Issue("error", "lab_same_day", f"Section {nm.s(sec_id)}: {n} blocks of the same lab group on {grid.days[d]}.", section=sec_id))
     if hours:
         issues.extend(_hours_issues(data, good, nm))
     return issues

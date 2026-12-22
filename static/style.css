@@ -539,3 +539,7 @@ tr.click:hover td { background: var(--blue-l); }
 .login-box .install-app { margin-top: 8px; width: 100%; justify-content: center; }
 .install-app[hidden] { display: none !important; }
 @media (max-width: 640px) { #brandbar .install-app .lbl { display: none; } }
+
+/* class arrangements: the signature column exists for the printed slip only */
+th:last-child.sigcol, td.print-sign { min-width: 90px; }
+@media screen { td.print-sign { color: transparent; } }

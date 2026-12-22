@@ -42,8 +42,8 @@ def mk_user(name, role, teacher=None, departments=None):
     return c
 
 
-@pytest.fixture(scope="module")
-def env():
+def build_env(TAG):
+    """One department-sized world: a term with a Final timetable, accounts for the HODs, principal and two teachers. ``TAG`` keeps names apart."""
     su = mk_user(f"su_{TAG}", "superadmin")
     # a small term: T1..T3 in CSE, T4..T6 in ECE; an approved (Final) timetable
     data = small_data()
@@ -73,7 +73,12 @@ def env():
     prin = mk_user(f"prin_{TAG}", "principal")
     t1 = mk_user(f"t1_{TAG}", "faculty", teacher=f"T1{TAG}")
     t4 = mk_user(f"t4_{TAG}", "faculty", teacher=f"T4{TAG}")
-    return dict(su=su, hod_cse=hod_cse, hod_ece=hod_ece, prin=prin, t1=t1, t4=t4, data=data, term=tid)
+    return dict(tag=TAG, su=su, hod_cse=hod_cse, hod_ece=hod_ece, prin=prin, t1=t1, t4=t4, data=data, term=tid)
+
+
+@pytest.fixture(scope="module")
+def env():
+    return build_env(TAG)
 
 
 def apply(c, **kw):
@@ -165,7 +170,8 @@ def test_apply_approve_deducts_once_and_makes_order(env):
     assert r.status_code == 200, r.text
     app_id = r.json()["id"]
     # no deduction at application time
-    cl = next(a for a in env["t1"].get("/api/leave/me").json()["accounts"] if a["code"] == "CL")
+    # late in December the leave falls in the next calendar year: look at the account of the leave's own year
+    cl = next(a for a in env["t1"].get("/api/leave/me").json()["accounts"] if a["code"] == "CL" and a["year"] == f"CY{d.year}")
     assert cl["balance"] == 15 and cl["pending"] == 1 and cl["available"] == 14
     # overlapping second application is refused
     assert apply(env["t1"], start=d.isoformat(), end=d.isoformat()).status_code == 400
@@ -185,7 +191,7 @@ def test_apply_approve_deducts_once_and_makes_order(env):
     assert again.status_code in (400, 403, 409)
     with store.conn() as c:
         assert c.execute("SELECT COUNT(*) FROM leave_ledger WHERE app_id=? AND kind='debit'", (app_id,)).fetchone()[0] == 1
-    cl = next(x for x in env["t1"].get("/api/leave/me").json()["accounts"] if x["code"] == "CL")
+    cl = next(x for x in env["t1"].get("/api/leave/me").json()["accounts"] if x["code"] == "CL" and x["year"] == f"CY{d.year}")
     assert cl["balance"] == 14 and cl["pending"] == 0 and cl["used"] == 1
     # sanction order: stored, with a reference number, downloadable by the teacher
     mine = env["t1"].get(f"/api/leave/me/apps/{app_id}").json()
@@ -205,7 +211,7 @@ def test_apply_approve_deducts_once_and_makes_order(env):
     assert r.status_code == 200, r.text
     a2 = env["hod_cse"].get(f"/api/leave/apps/{app_id}").json()
     assert env["hod_cse"].post(f"/api/leave/apps/{app_id}/cancel", json={"revision": a2["revision"], "comment": "again please"}, headers=H).status_code == 400
-    cl = next(x for x in env["t1"].get("/api/leave/me").json()["accounts"] if x["code"] == "CL")
+    cl = env["hod_cse"].get(f"/api/leave/apps/{app_id}").json()["account"]  # the account this leave was charged to
     assert cl["balance"] == 15
     files = env["hod_cse"].get(f"/api/leave/apps/{app_id}").json()["files"]
     orders = [f for f in files if f["kind"] == "sanction"]

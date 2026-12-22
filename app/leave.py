@@ -133,7 +133,23 @@ CREATE TABLE IF NOT EXISTS leave_subs (
   substitute_name TEXT,
   status TEXT NOT NULL DEFAULT 'proposed',
   set_by TEXT, ts REAL NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'class',
+  start_min INTEGER, end_min INTEGER,
+  locked INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'manual',
+  reason TEXT NOT NULL DEFAULT '',
+  info TEXT NOT NULL DEFAULT '{}',
   UNIQUE(app_id, date, period)
+);
+CREATE TABLE IF NOT EXISTS mail_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts REAL NOT NULL,
+  to_addr TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT '',
+  app_id INTEGER,
+  status TEXT NOT NULL,
+  error TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -276,9 +292,17 @@ class LeaveSettings(_B):
 # ---------------------------------------------------------------- init / meta
 
 
+SUBS_COLUMNS = {"kind": "TEXT NOT NULL DEFAULT 'class'", "start_min": "INTEGER", "end_min": "INTEGER", "locked": "INTEGER NOT NULL DEFAULT 0",
+                "source": "TEXT NOT NULL DEFAULT 'manual'", "reason": "TEXT NOT NULL DEFAULT ''", "info": "TEXT NOT NULL DEFAULT '{}'"}
+
+
 def init() -> None:
     with store.conn() as c:
         c.executescript(SCHEMA)
+        have = {r["name"] for r in c.execute("PRAGMA table_info(leave_subs)").fetchall()}
+        for col, decl in SUBS_COLUMNS.items():  # databases made before v2.6
+            if col not in have:
+                c.execute(f"ALTER TABLE leave_subs ADD COLUMN {col} {decl}")
         if c.execute("SELECT COUNT(*) FROM leave_types").fetchone()[0] == 0:
             now = time.time()
             for t in DEFAULT_TYPES:
@@ -537,22 +561,15 @@ def ensure_credits(c, teacher: str, cadre: str, t: dict, ykey: str, st: LeaveSet
     # carry forward from the previous leave year (only if that year has an account)
     if cfg["carry_forward"]:
         pk = prev_year_key(ykey, st)
-        has_prev = c.execute("SELECT 1 FROM leave_ledger WHERE teacher_key=? AND type_code=? AND year_key=? LIMIT 1", (teacher, code, pk)).fetchone()
+        # the previous year counts when it ended after this leave type was introduced (not only when somebody happened to open it)
+        epoch = dt.date.fromtimestamp(t.get("created_at") or time.time())
+        has_prev = year_bounds(pk, st)[1] >= epoch or bool(
+            c.execute("SELECT 1 FROM leave_ledger WHERE teacher_key=? AND type_code=? AND year_key=? LIMIT 1", (teacher, code, pk)).fetchone())
         if has_prev and ended:
             ensure_credits(c, teacher, cadre, t, pk, st, today)
-            left = max(0.0, _ledger_sum(c, teacher, code, pk))
-            carry = min(left, cfg["max_carry_forward"])
-            if carry:
-                _ledger_add(c, teacher, code, ykey, "carry", carry, f"carry:{teacher}:{code}:{ykey}", f"Carried forward from {pk}")
-                _ledger_add(c, teacher, code, pk, "carry_out", -carry, f"carryout:{teacher}:{code}:{pk}", f"Carried forward to {ykey}")
-            lapse = left - carry
-            if lapse > 0:
-                _ledger_add(c, teacher, code, pk, "lapse", -lapse, f"lapse:{teacher}:{code}:{pk}", "Lapsed at the end of the leave year (above the carry-forward limit)")
+            _close_year(c, teacher, t, pk, st, today)
     elif cfg["accrual"] != "manual":
-        pk = prev_year_key(ykey, st)
-        left = _ledger_sum(c, teacher, code, pk)
-        if left > 0 and ended:
-            _ledger_add(c, teacher, code, pk, "lapse", -left, f"lapse:{teacher}:{code}:{pk}", "Lapsed at the end of the leave year (no carry forward)")
+        _close_year(c, teacher, t, prev_year_key(ykey, st), st, today)
     cap = cfg["max_accumulation"]
 
     def credit(days: float, ref: str, reason: str):
@@ -563,9 +580,10 @@ def ensure_credits(c, teacher: str, cadre: str, t: dict, ykey: str, st: LeaveSet
     if cfg["accrual"] == "yearly" and cfg["annual"]:
         credit(cfg["annual"], f"credit:{teacher}:{code}:{ykey}", f"Annual entitlement {ykey}")
     elif cfg["accrual"] == "monthly" and cfg["annual"]:
-        m, y = a.month, a.year
+        m, y, n = a.month, a.year, 0
         while dt.date(y, m, 1) <= min(upto, b):
-            credit(cfg["annual"] / 12, f"accrual:{teacher}:{code}:{ykey}:{y}-{m:02d}", f"Monthly accrual {calendar.month_abbr[m]} {y}")
+            n += 1  # whole-year total is exactly the annual entitlement: month n gets round(annual*n/12) - round(annual*(n-1)/12)
+            credit(round(cfg["annual"] * n / 12, 2) - round(cfg["annual"] * (n - 1) / 12, 2), f"accrual:{teacher}:{code}:{ykey}:{y}-{m:02d}", f"Monthly accrual {calendar.month_abbr[m]} {y}")
             m += 1
             if m > 12:
                 m, y = 1, y + 1
@@ -584,7 +602,7 @@ def account(teacher: str, cadre: str, t: dict, ykey: str, st: LeaveSettings, tod
     alloc = sum(r["days"] for r in rows if r["kind"] in ("credit", "accrual"))
     carried = sum(r["days"] for r in rows if r["kind"] in ("carry", "carry_out"))
     adjusted = sum(r["days"] for r in rows if r["kind"] == "adjust")
-    used = -sum(r["days"] for r in rows if r["kind"] in ("debit", "reversal"))
+    used = -sum(r["days"] for r in rows if r["kind"] in ("debit", "reversal", "recount", "revise"))
     lapsed = -sum(r["days"] for r in rows if r["kind"] == "lapse")
     balance = sum(r["days"] for r in rows)
     pending = sum(a["days"] for a in apps if a["status"] in OPEN)
@@ -604,6 +622,22 @@ def accounts_for(teacher: str, cadre: str, st: LeaveSettings, today: Optional[dt
     types = types if types is not None else list_types(active_only=True)
     with store.conn() as c:
         return [account(teacher, cadre, t, year_key(today, t["config"]["year_basis"], st), st, today, c=c) for t in types]
+
+
+def later_accounts(teacher: str, cadre: str, st: LeaveSettings, types: Optional[list[dict]] = None) -> list[dict]:
+    """Accounts of coming leave years that already have applications (in December, leave for January is charged to the next year)."""
+    today = dt.date.today()
+    types = {t["code"]: t for t in (types if types is not None else list_types(active_only=True))}
+    out = []
+    with store.conn() as c:
+        rows = c.execute("SELECT DISTINCT type_code, year_key FROM leave_apps WHERE teacher_key=? AND status IN ('pending','clarification','approved') AND end>=? ORDER BY year_key, type_code",
+                         (teacher, today.isoformat())).fetchall()
+        for r in rows:
+            t = types.get(r["type_code"])
+            if not t or year_bounds(r["year_key"], st)[0] <= today:
+                continue
+            out.append({**account(teacher, cadre, t, r["year_key"], st, today, upto=year_bounds(r["year_key"], st)[0], c=c), "next": True})
+    return out
 
 
 def adjust(teacher: str, cadre: str, code: str, ykey: str, days: float, reason: str, actor: str) -> None:
@@ -840,20 +874,78 @@ def _save_subs(c, app_id: int, impact: list[dict], chosen: dict[str, str], actor
     for i in impact:
         k = f"{i['date']}|{i['period']}"
         sub = chosen.get(k) or None
-        c.execute("INSERT INTO leave_subs(app_id, date, period, duration, label, sections, substitute_key, substitute_name, status, set_by, ts) "
-                  "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(app_id, date, period) DO UPDATE SET substitute_key=excluded.substitute_key, "
+        info = json.dumps({"day": i.get("day", ""), "periods_text": i.get("periods_text", ""), "time": i.get("time", ""), "rooms_text": i.get("rooms_text", ""),
+                           "lab": bool(i.get("lab"))})
+        c.execute("INSERT INTO leave_subs(app_id, date, period, duration, label, sections, substitute_key, substitute_name, status, set_by, ts, kind, start_min, end_min, source, locked, info) "
+                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(app_id, date, period) DO UPDATE SET substitute_key=excluded.substitute_key, "
                   "substitute_name=excluded.substitute_name, set_by=excluded.set_by, ts=excluded.ts",
                   (app_id, i["date"], i["period"], i.get("duration", 1), i.get("label", ""), i.get("sections_text", ""), sub, names.get(sub, sub),
-                   "proposed", actor, time.time()))
+                   "proposed", actor, time.time(), i.get("kind", "class"), i.get("start"), i.get("end"), "manual", 0, info))
+
+
+def subs_rows(c, app_id: int) -> list[dict]:
+    return [dict(r) for r in c.execute("SELECT * FROM leave_subs WHERE app_id=? ORDER BY date, period", (app_id,)).fetchall()]
+
+
+def taken_rows(c, exclude_app=None) -> list[dict]:
+    """Substitutions of approved leaves (the ones that really bind a teacher)."""
+    q = ("SELECT s.* FROM leave_subs s JOIN leave_apps a ON a.id = s.app_id WHERE a.status='approved' AND s.substitute_key IS NOT NULL "
+         "AND s.status != 'cancelled'")
+    args: tuple = ()
+    if exclude_app is not None:
+        ex = sorted({exclude_app} if isinstance(exclude_app, int) else set(exclude_app))
+        if ex:
+            q += f" AND s.app_id NOT IN ({','.join('?' * len(ex))})"
+            args = tuple(ex)
+    return [dict(r) for r in c.execute(q, args).fetchall()]
+
+
+def write_subs(c, app_id: int, slots: list, results: dict, approved: bool, actor: str, frozen: frozenset = frozenset()) -> None:
+    """Replace the arrangement rows of an application by the engine's result (one row per slot). ``frozen`` keys (days already past) are never touched."""
+    now = time.time()
+    keep = {sl.key for sl in slots}
+    for r in subs_rows(c, app_id):
+        if f"{r['date']}|{r['period']}" not in keep and f"{r['date']}|{r['period']}" not in frozen:
+            c.execute("DELETE FROM leave_subs WHERE id=?", (r["id"],))
+    for sl in slots:
+        res = results[sl.key]
+        status = ("confirmed" if res["key"] else "unfilled") if approved else "proposed"
+        c.execute("INSERT INTO leave_subs(app_id, date, period, duration, label, sections, substitute_key, substitute_name, status, set_by, ts, kind, start_min, end_min, "
+                  "source, locked, reason, info) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(app_id, date, period) DO UPDATE SET "
+                  "duration=excluded.duration, label=excluded.label, sections=excluded.sections, substitute_key=excluded.substitute_key, substitute_name=excluded.substitute_name, "
+                  "status=excluded.status, set_by=excluded.set_by, ts=excluded.ts, kind=excluded.kind, start_min=excluded.start_min, end_min=excluded.end_min, "
+                  "source=excluded.source, locked=excluded.locked, reason=excluded.reason, info=excluded.info",
+                  (app_id, sl.date, sl.period, sl.duration, sl.label, sl.sections_text, res["key"], res["name"], status, actor, now, sl.kind, sl.start, sl.end,
+                   res["source"], 1 if res.get("locked") else 0, res["reason"], json.dumps(sl.info())))
+
+
+def cover_rows(substitute_key: str, start: str, end: str) -> list[dict]:
+    """Confirmed arrangements in which this teacher covers somebody, between two dates."""
+    with store.conn() as c:
+        rows = c.execute("SELECT s.*, a.teacher_name AS absent_name, a.teacher_key AS absent_key, a.department AS department FROM leave_subs s JOIN leave_apps a ON a.id = s.app_id "
+                         "WHERE a.status='approved' AND s.substitute_key=? COLLATE NOCASE AND s.status='confirmed' AND s.date BETWEEN ? AND ? ORDER BY s.date, s.start_min, s.period",
+                         (substitute_key, start, end)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def day_arrangements(date: str) -> list[dict]:
+    with store.conn() as c:
+        rows = c.execute("SELECT s.*, a.teacher_name AS absent_name, a.teacher_key AS absent_key, a.department AS department, a.id AS app_no, a.type_code AS type_code "
+                         "FROM leave_subs s JOIN leave_apps a ON a.id = s.app_id WHERE a.status='approved' AND s.date=? AND s.status != 'cancelled' "
+                         "ORDER BY s.start_min, s.period, a.teacher_name", (date,)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def set_substitute(app_id: int, date: str, period: int, key: Optional[str], name: Optional[str], actor: str, confirm: bool = False) -> None:
+    """A person (HOD / teacher) chooses the substitute by hand: the choice is locked, so the automatic allotment keeps it while it stays valid."""
     with store.conn() as c:
-        cur = c.execute("UPDATE leave_subs SET substitute_key=?, substitute_name=?, status=?, set_by=?, ts=? WHERE app_id=? AND date=? AND period=?",
-                        (key or None, name or None, "confirmed" if confirm and key else "proposed", actor, time.time(), app_id, date, period))
+        cur = c.execute("UPDATE leave_subs SET substitute_key=?, substitute_name=?, status=?, set_by=?, ts=?, source='manual', locked=?, reason=? "
+                        "WHERE app_id=? AND date=? AND period=?",
+                        (key or None, name or None, ("confirmed" if key else "unfilled") if confirm else "proposed", actor, time.time(), 1 if key or confirm else 0,
+                         "Chosen by " + actor if key else "Left empty by " + actor + ": arrange by hand", app_id, date, period))
         if cur.rowcount != 1:
             raise LeaveError("That class is not part of this leave.", 404)
-        _action(c, app_id, actor, "", "substitute", "", f"{date} P{period + 1}: {name or 'no substitute'}")
+        _action(c, app_id, actor, "", "substitute", "", f"{date} P{period + 1}: {name or 'no substitute'}" if period < 100 else f"{date} exam duty: {name or 'no substitute'}")
 
 
 def add_file(app_id: int, kind: str, filename: str, content: bytes, mime: str, actor: str, ref_no: Optional[str] = None, note: str = "") -> int:
@@ -899,7 +991,7 @@ def next_ref(prefix: str, year: int) -> str:
 
 
 def can_act(app: dict, user: dict) -> bool:
-    if app["status"] != "pending" or app["stage_name"] is None:
+    if app["status"] != "pending" or app["stage_name"] is None or not user.get("active", 1):
         return False
     if user["role"] not in STAGE_ROLES[app["stage_name"]]:
         return False
@@ -958,7 +1050,6 @@ def approve(app_id: int, revision: int, user: dict, comment: str = "") -> dict:
                                    f"Leave {app['start']} to {app['end']}", user["username"], app_id):
                     raise LeaveError("This leave was already deducted.", 409)
             _action(c, app_id, user["username"], user["role"], "approved", stage, comment)
-            c.execute("UPDATE leave_subs SET status='confirmed' WHERE app_id=? AND substitute_key IS NOT NULL", (app_id,))
     store.audit(user["username"], "leave_approved" if final else "leave_stage_approved", {"app": app_id, "stage": stage})
     return {"final": final, "app": get_app(app_id)}
 
@@ -1012,7 +1103,9 @@ def resubmit(app_id: int, revision: int, staff: dict, body: AppIn, user: dict, i
         # the approval goes back to the stage that asked the question
         _guarded_update(c, app, status="pending", type_code=t["code"], type_name=t["name"], start=body.start, end=body.end, half=body.half,
                         days=checked["days"], year_key=checked["year"], reason=body.reason.strip(), contact=body.contact.strip(),
-                        chain=json.dumps(t["config"]["chain"]), stage=min(app["stage"], len(t["config"]["chain"]) - 1),
+                        chain=json.dumps(t["config"]["chain"]),
+                        stage=(min(app["stage"], len(t["config"]["chain"]) - 1)
+                               if (t["code"], body.start, body.end, body.half) == (app["type_code"], app["start"], app["end"], app["half"]) else 0),
                         paid=1 if t["config"]["paid"] else 0, warnings=json.dumps(checked["warnings"]), impact=json.dumps(impact))
         c.execute("DELETE FROM leave_subs WHERE app_id=?", (app_id,))
         _save_subs(c, app_id, impact, body.substitutes, user["username"])
@@ -1045,14 +1138,145 @@ def cancel_approved(app_id: int, revision: int, user: dict, reason: str) -> dict
         raise LeaveError("Only an approved leave can be cancelled.")
     if app["revision"] != revision:
         raise store.Conflict("This application was changed a moment ago. Reload it.")
+    t = get_type(app["type_code"])
     with store.conn() as c:
         _guarded_update(c, app, status="cancelled", decided_at=time.time())
         debit = c.execute("SELECT days FROM leave_ledger WHERE ref=?", (f"debit:app:{app_id}",)).fetchone()
         if debit:
-            _ledger_add(c, app["teacher_key"], app["type_code"], app["year_key"], "reversal", -debit["days"], f"reversal:app:{app_id}",
+            net = float(c.execute("SELECT COALESCE(SUM(days),0) FROM leave_ledger WHERE app_id=? AND kind IN ('debit','recount','revise')", (app_id,)).fetchone()[0])
+            refund = -net  # what is still charged to this leave (after any recount or revision)
+            _ledger_add(c, app["teacher_key"], app["type_code"], app["year_key"], "reversal", refund, f"reversal:app:{app_id}",
                         f"Cancelled: {reason.strip()[:200]}", user["username"], app_id)
+            _close_year(c, app["teacher_key"], t, app["year_key"], get_settings(), dt.date.today(), user["username"])
+        c.execute("UPDATE leave_subs SET status='cancelled' WHERE app_id=?", (app_id,))
         _action(c, app_id, user["username"], user["role"], "cancelled", "", reason.strip())
     store.audit(user["username"], "leave_cancelled", {"app": app_id, "reason": reason})
+    return get_app(app_id)
+
+
+def next_year_key(key: str, st: LeaveSettings) -> str:
+    basis = {"CY": "calendar", "AY": "academic", "FY": "financial"}[key[:2]]
+    return year_key(year_bounds(key, st)[1] + dt.timedelta(days=1), basis, st)
+
+
+def _close_year(c, teacher: str, t: dict, yk: str, st: LeaveSettings, today: dt.date, actor: Optional[str] = None) -> None:
+    """Close an ended leave year: carry what the rule allows into the next year, lapse the rest. Days asked for in applications that are
+    still undecided stay in the old year until they are decided. Safe to call any number of times: it moves only what is left, so days that
+    come back later (a cancelled or rejected leave, a holiday declared afterwards) are settled the same way."""
+    cfg, code = t["config"], t["code"]
+    if not cfg["uses_balance"] or (cfg["accrual"] == "manual" and not cfg["carry_forward"]):  # manually credited days are never lapsed by the system
+        return
+    grace = 0 if cfg["carry_forward"] else cfg["backdate_days"]  # leave of the last days may still be applied for
+    if today <= year_bounds(yk, st)[1] + dt.timedelta(days=grace):
+        return
+    waiting = float(c.execute("SELECT COALESCE(SUM(days),0) FROM leave_apps WHERE teacher_key=? AND type_code=? AND year_key=? AND status IN ('pending','clarification')",
+                              (teacher, code, yk)).fetchone()[0])
+    left = round(_ledger_sum(c, teacher, code, yk) - waiting, 2)
+    if left <= 0:
+        return
+
+    def moved(kind: str) -> tuple[int, float]:
+        r = c.execute("SELECT COUNT(*), COALESCE(SUM(days),0) FROM leave_ledger WHERE teacher_key=? AND type_code=? AND year_key=? AND kind=?", (teacher, code, yk, kind)).fetchone()
+        return r[0], -float(r[1])
+    carry = 0.0
+    if cfg["carry_forward"]:
+        n, out = moved("carry_out")
+        carry = round(max(0.0, min(left, cfg["max_carry_forward"] - out)), 2)
+        if carry:
+            nk, tail = next_year_key(yk, st), f":{n + 1}" if n else ""
+            _ledger_add(c, teacher, code, nk, "carry", carry, f"carry:{teacher}:{code}:{nk}{tail}", f"Carried forward from {yk}", actor)
+            _ledger_add(c, teacher, code, yk, "carry_out", -carry, f"carryout:{teacher}:{code}:{yk}{tail}", f"Carried forward to {nk}", actor)
+    if round(left - carry, 2) > 0:
+        n, _ = moved("lapse")
+        _ledger_add(c, teacher, code, yk, "lapse", -(left - carry), f"lapse:{teacher}:{code}:{yk}" + (f":{n + 1}" if n else ""),
+                    "Lapsed at the end of the leave year" + (" (above the carry-forward limit)" if cfg["carry_forward"] else " (no carry forward)"), actor)
+
+
+def recount_calendar(start: Optional[str], end: Optional[str], actor: str) -> list[int]:
+    """A holiday / weekly-off change: recount the working days of every leave that overlaps it. An approved leave gets the difference
+    back (or is charged the extra days when the balance allows); the change is written to the application's history."""
+    st = get_settings()
+    sql_ = "SELECT * FROM leave_apps WHERE status IN ('pending','clarification','approved')"
+    args: list = []
+    if start and end:
+        sql_ += " AND start<=? AND end>=?"
+        args += [end, start]
+    else:
+        sql_ += " AND end>=?"
+        args += [dt.date.today().isoformat()]
+    changed = []
+    with store.conn() as c:
+        rows = [dict(r) for r in c.execute(sql_, args).fetchall()]
+    for a in rows:
+        t = get_type(a["type_code"])
+        if not t:
+            continue
+        days, _ = count_days(parse_date(a["start"]), parse_date(a["end"]), t["config"]["count"], a["half"], st)
+        if abs(days - a["days"]) < 1e-9:
+            continue
+        with store.conn() as c:
+            note = f"Calendar changed: working days {a['days']:g} -> {days:g}."
+            if a["status"] == "approved" and t["config"]["uses_balance"]:
+                diff = round(a["days"] - days, 2)  # >0: give back
+                if diff < 0:
+                    ensure_credits(c, a["teacher_key"], a["cadre"], t, a["year_key"], st, upto=parse_date(a["start"]))
+                    if _ledger_sum(c, a["teacher_key"], a["type_code"], a["year_key"]) + diff < 0 and not t["config"]["allow_negative"]:
+                        _action(c, a["id"], actor, "", "recount_blocked", "", note + " The balance is too low to charge the extra day(s): the HOD must review.")
+                        continue
+                n = c.execute("SELECT COUNT(*) FROM leave_ledger WHERE ref LIKE ?", (f"recount:app:{a['id']}:%",)).fetchone()[0]
+                _ledger_add(c, a["teacher_key"], a["type_code"], a["year_key"], "recount", diff, f"recount:app:{a['id']}:{n + 1}", note, actor, a["id"])
+                _close_year(c, a["teacher_key"], t, a["year_key"], st, dt.date.today(), actor)
+            c.execute("UPDATE leave_apps SET days=?, revision=revision+1, updated_at=? WHERE id=?", (days, time.time(), a["id"]))
+            _action(c, a["id"], actor, "", "recounted", "", note)
+        changed.append(a["id"])
+    if changed:
+        store.audit(actor, "leave_recounted", {"apps": changed})
+    return changed
+
+
+def revise_approved(app_id: int, revision: int, user: dict, start: str, end: str, half: str, reason: str) -> dict:
+    """The HOD / principal / super admin changes the dates of an APPROVED leave (extend, shorten, move). The balance is adjusted by the
+    difference in one ledger row; the leave stays in the same leave year."""
+    if not reason or len(reason.strip()) < 5:
+        raise LeaveError("Give the reason for the change (at least 5 characters).")
+    app = get_app(app_id)
+    if not app:
+        raise LeaveError("Leave application not found.", 404)
+    if app["status"] != "approved":
+        raise LeaveError("Only an approved leave can be revised; a pending one is corrected by the teacher.")
+    if app["revision"] != revision:
+        raise store.Conflict("This application was changed a moment ago. Reload it.")
+    if user["role"] not in ("admin", "superadmin", "principal") or not in_scope(app, user):
+        raise LeaveError("You cannot revise this leave.", 403)
+    t = get_type(app["type_code"])
+    cfg = t["config"]
+    st = get_settings()
+    a, b = parse_date(start), parse_date(end)
+    if b < a:
+        raise LeaveError("The “To” date is before the “From” date.")
+    if half and (not cfg["half_day"] or a != b):
+        raise LeaveError("A half day must be a single date and the leave type must allow it.")
+    days, _ = count_days(a, b, cfg["count"], half, st)
+    if days <= 0:
+        raise LeaveError("There is no working day in these dates.")
+    if year_key(a, cfg["year_basis"], st) != app["year_key"] or year_key(b, cfg["year_basis"], st) != app["year_key"]:
+        raise LeaveError(f"The new dates must stay inside the same leave year ({app['year_key']}); cancel and apply again for another year.")
+    if cfg["max_at_a_time"] and days > cfg["max_at_a_time"]:
+        raise LeaveError(f"At most {cfg['max_at_a_time']:g} day(s) of {t['name']} can be taken at a time.")
+    diff = round(days - app["days"], 2)  # >0 : more days charged
+    with store.conn() as c:
+        if _overlaps(c, app["teacher_key"], a, b, half, skip=app_id):
+            raise LeaveError("The teacher has another leave in these dates.")
+        if diff and cfg["uses_balance"]:
+            bal = _ledger_sum(c, app["teacher_key"], app["type_code"], app["year_key"])
+            if diff > 0 and bal - diff < 0 and not cfg["allow_negative"]:
+                raise LeaveError(f"Not enough {app['type_code']} balance for the extra {diff:g} day(s) ({bal:g} left).")
+            n = c.execute("SELECT COUNT(*) FROM leave_ledger WHERE ref LIKE ?", (f"revise:app:{app_id}:%",)).fetchone()[0]
+            _ledger_add(c, app["teacher_key"], app["type_code"], app["year_key"], "revise", -diff, f"revise:app:{app_id}:{n + 1}",
+                        f"Dates changed {app['start']}..{app['end']} -> {start}..{end}", user["username"], app_id)
+        _guarded_update(c, app, start=a.isoformat(), end=b.isoformat(), half=half, days=days)
+        _action(c, app_id, user["username"], user["role"], "revised", "", f"{app['start']} to {app['end']} -> {a.isoformat()} to {b.isoformat()} ({days:g} day(s)). {reason.strip()}")
+    store.audit(user["username"], "leave_revised", {"app": app_id, "from": [app["start"], app["end"]], "to": [start, end]})
     return get_app(app_id)
 
 
@@ -1098,7 +1322,7 @@ def approvers_for(app: dict) -> list[int]:
         return []
     out = []
     for u in store.list_users_full():
-        if u["role"] not in STAGE_ROLES[stage] or u["role"] == "superadmin" and stage == "hod":
+        if not u.get("active", 1) or u["role"] not in STAGE_ROLES[stage] or u["role"] == "superadmin" and stage == "hod":
             continue
         if stage == "hod":
             deps = user_departments(u)
@@ -1106,7 +1330,7 @@ def approvers_for(app: dict) -> list[int]:
                 continue
         out.append(u["id"])
     if not out:  # nobody holds the role: the super admin gets it
-        out = [u["id"] for u in store.list_users_full() if u["role"] == "superadmin"]
+        out = [u["id"] for u in store.list_users_full() if u["role"] == "superadmin" and u.get("active", 1)]
     return out
 
 

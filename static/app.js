@@ -518,13 +518,22 @@ async function viewHome() {
   const res = await api("GET", "/api/terms");
   const rows = res.terms.map((t) =>
     h("tr", null,
-      h("td", null, h("a", { href: `#/term/${t.id}/overview`, style: "font-weight:600" }, t.name)),
+      h("td", null, h("a", { href: `#/term/${t.id}/overview`, style: "font-weight:600" }, t.name),
+        t.effective_from || t.effective_to ? h("div", { class: "muted small" }, `In force: ${t.effective_from || "…"} to ${t.effective_to || "…"}`) : null),
       h("td", { class: "num" }, t.timetables),
       h("td", null, fmtTime(t.updated_at)),
       h("td", null, h("div", { class: "row end" },
         btn("Open", "chevronRight", () => (location.hash = `#/term/${t.id}/overview`), "sm primary"),
         canEdit() ? btn("Copy", "copy", () => copyTerm(t), "sm", { title: "Copy as a new term (next semester)" }) : null,
         canEdit() ? btn("Rename", null, () => renameTerm(t), "sm") : null,
+        isAdmin() ? btn("Dates", "calendar", async () => {
+          const from = h("input", { type: "date", value: t.effective_from || "" }), to = h("input", { type: "date", value: t.effective_to || "" });
+          const ok = await modal("Dates this term is in force", h("div", { class: "stack" },
+            h("label", { class: "field" }, "From (leave empty for no start date)", from), h("label", { class: "field" }, "To (leave empty for no end date)", to)),
+            [{ label: "Cancel", value: false }, { label: "Save", value: true, primary: true }]);
+          if (ok !== true) return;
+          guarded(async () => { await api("PUT", `/api/terms/${t.id}/effective`, { start: from.value || null, end: to.value || null }); toast("Dates saved. Leave arrangements follow the term in force on each date."); route(); });
+        }, "sm", { title: "Dates the term's timetable is in force (leave arrangements use the term in force on each date)" }) : null,
         isAdmin() ? btn("", "trash", () => deleteTerm(t), "sm danger", { title: "Delete term" }) : null))));
   const latest = res.terms[0];
   const modules = [
@@ -863,13 +872,14 @@ const COLS = {
   },
   teachers: {
     title: "Faculty", prefix: "t", sub: "Teaching faculty and lab staff. The short name is what appears in the timetable grid. “Unavailable” is a hard rule; “Prefer not” is a wish.",
-    make: () => ({ name: "", short: "", cadre: "Assistant Professor", designation: "", department: "CSE", emp_id: "", max_hours: null, unavailable: [], avoid: [], notes: "" }),
+    make: () => ({ name: "", short: "", cadre: "Assistant Professor", designation: "", department: "CSE", emp_id: "", email: "", max_hours: null, unavailable: [], avoid: [], notes: "" }),
     cols: [
       { k: "name", l: "Full name", t: "text", req: true, w: "190px" },
       { k: "short", l: "Short name", t: "text", w: "110px" },
       { k: "designation", l: "Designation", t: "text", w: "150px" },
       { k: "department", l: "Department", t: "text", w: "110px" },
       { k: "emp_id", l: "Employee ID", t: "text", w: "90px" },
+      { k: "email", l: "E-mail (for leave mails)", t: "text", w: "190px" },
       { k: "cadre", l: "Workload cadre", t: "select", o: opt.cadres },
       { k: "max_hours", l: "Max h/week", t: "int", optional: true, min: 0 },
       { k: "unavailable", l: "Unavailable", t: "slots" },
@@ -1772,12 +1782,13 @@ async function viewUsers() {
         assignable.map((r) => h("option", { value: r, selected: r === u.role }, ROLE_LABEL[r])))
       : badge(ROLE_LABEL[u.role] || u.role, u.role === "superadmin" ? "brand" : u.role === "admin" ? "info" : "neutral");
     return h("tr", null,
-      h("td", null, h("b", null, u.username), self ? h("span", { class: "muted small" }, "  (you)") : null, u.must_change ? h("div", { class: "muted small" }, "first password not changed yet") : null),
+      h("td", null, h("b", null, u.username), self ? h("span", { class: "muted small" }, "  (you)") : null, u.active === 0 ? h("span", { class: "muted small" }, "  (deactivated)") : null, u.must_change ? h("div", { class: "muted small" }, "first password not changed yet") : null),
       h("td", null, roleCell, u.teacher ? h("div", { class: "muted small" }, u.teacher) : null, LV.hodDepartmentsCell(u, viewUsers)),
       h("td", null, fmtTime(u.created_at)),
       h("td", null, h("div", { class: "row end" },
         manage ? btn("Change username", null, async () => { const n = await prompt("Change username", `New username for ${u.username}`, u.username); if (n && n !== u.username) guarded(async () => { await api("PATCH", `/api/users/${u.id}`, { username: n }); toast("Username changed."); viewUsers(); }); }, "sm") : null,
         manage ? btn("Reset password", "key", async () => { const p = await prompt("Reset password", `New password for ${u.username}`); if (p) guarded(async () => { await api("PATCH", `/api/users/${u.id}`, { password: p }); toast(`Password of ${u.username} changed.`); }); }, "sm") : null,
+        manage ? btn(u.active === 0 ? "Activate" : "Deactivate", null, () => guarded(async () => { await api("PATCH", `/api/users/${u.id}`, { active: u.active === 0 }); toast(u.active === 0 ? "Account activated." : "Account deactivated: the person can no longer log in; their records are kept."); viewUsers(); }), "sm") : null,
         manage ? btn("", "trash", async () => { if (await confirmBox(`Delete the account ${u.username}?`, "Delete account", true)) guarded(async () => { await api("DELETE", `/api/users/${u.id}`); viewUsers(); }); }, "sm danger", { title: "Delete account" }) : null,
         !manage && !self ? h("span", { class: "muted small" }, "Managed by the super admin") : null,
         self ? h("a", { href: "#/account", class: "small" }, "Change my password") : null)));

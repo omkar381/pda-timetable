@@ -119,9 +119,13 @@ def test_full_flow(c):
     # free teachers
     assert c.get(f"/api/timetables/{ttid}/free-teachers?day=0&period=0").json()["free"]
 
-    # publish + public page
+    # publish + public page: the old timetable now breaks a mandatory rule (the data changed), so only the repaired one may be published
     cur = c.get(f"/api/timetables/{ttid}").json()["timetable"]
-    p = c.post(f"/api/timetables/{ttid}/publish", json={"revision": cur["revision"], "published": True}, headers=H).json()
+    refused = c.post(f"/api/timetables/{ttid}/publish", json={"revision": cur["revision"], "published": True}, headers=H)
+    assert refused.status_code == 409 and "mandatory" in refused.json()["detail"]
+    fixed_id = job["result"]["timetable_id"]
+    cur = c.get(f"/api/timetables/{fixed_id}").json()["timetable"]
+    p = c.post(f"/api/timetables/{fixed_id}/publish", json={"revision": cur["revision"], "published": True}, headers=H).json()
     anon = TestClient(app)
     pub = anon.get(f"/api/public/{p['token']}")
     assert pub.status_code == 200 and pub.json()["flats"]
