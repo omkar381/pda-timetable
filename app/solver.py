@@ -401,6 +401,23 @@ class _Model:
                                 m.Add(over >= sum(window) + fixed - k)
                                 self.obj.append(W.teacher_consecutive * over)
 
+        if W.hour_spread > 0 and len(self.data.teachers):
+            # fair hours: one period of the day should not come up for a teacher more often than an even share of the week
+            from .analysis import fair_share
+
+            for t in self.data.teachers:
+                duty = [sum(1 for d in range(g.D) if (d, q) in self.duty.get(t.id, ())) for q in range(g.P)]
+                load = sum(u.count * u.duration for u in self.units if t.id in u.teachers) + sum(duty)
+                if load < 2:
+                    continue
+                share = fair_share(load, g.P)
+                for q in range(g.P):
+                    vs = [v for d in range(g.D) for v in tea_cover.get((t.id, d, q), [])]
+                    if len(vs) + duty[q] > share:
+                        over = m.NewIntVar(0, len(vs) + duty[q], "")
+                        m.Add(over >= sum(vs) + duty[q] - share)
+                        self.obj.append(W.hour_spread * over)
+
         if W.teacher_avoid > 0:
             for t in self.data.teachers:
                 for d, q in t.avoid:

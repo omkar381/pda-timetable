@@ -295,6 +295,18 @@ token with *Contents: Read and write* on that repository only). `/healthz` shows
 time of the last save. Demo data is added only when nothing was restored.
 
 
+### Colleague requests, analysis and examinations (v2.8.0)
+
+- **Leave with consent.** The form shows every class that would be missed and the teachers who are free. The applicant asks a
+  colleague, the colleague accepts in the app or from the e-mail, and only then can the application be submitted. The HOD sees who
+  agreed. Can be switched off under *Leave rules -> Working days & letterhead*. New types: Commuted Leave and Restricted Holiday
+  (closed until the HOD verifies them).
+- **Analysis:** free labs and halls on a date, all classes in an hour, one class, day-wise, subject allotment, fair hours; Excel export.
+- **Fair hours** is a goal of the generator (*Settings*): nobody always gets the same hour.
+- **Examinations:** CIE and SEE, squad, attenders who bring the papers, duties sent to the faculty, seating plans, table stickers.
+- **User manual:** username menu -> *User manual* (`static/manual/`). After changing `manual.html`, print it to PDF from Edge or Chrome
+  and replace `Timetable-User-Manual.pdf`.
+
 ### Reliability release (v2.7.0) - fixes from the institutional audit
 
 - **Approval gate:** a timetable can be approved as Final or published only when the checker finds no mandatory-rule error. Only one Final per term (the earlier one goes back to Tentative). A Final or published timetable cannot be deleted; a published timetable that is edited refreshes its public page.

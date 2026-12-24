@@ -54,6 +54,8 @@ def boot():
             pass
         store.init()
         L.init()
+        # the audit applies for leave directly; asking colleagues first has its own tests (tests/test_cover.py)
+        L.save_settings(L.get_settings().model_copy(update={"cover_consent": False}))
         auth.ensure_accounts()
         _boot["done"] = True
 

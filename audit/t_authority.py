@@ -51,7 +51,7 @@ OPS = [
     ("add blackout", "POST", "/api/leave/blackouts", {"start": "2031-01-01", "end": "2031-01-02", "name": "b"}, ADMIN_UP),
     ("create leave type", "POST", "/api/leave/types", {"code": "ZZ", "name": "zz type", "config": {}}, ADMIN_UP),
     ("verify leave type", "POST", "/api/leave/types/CL/verify", None, ADMIN_UP),
-    ("leave settings write", "PUT", "/api/leave/settings", {}, ADMIN_UP),
+    ("leave settings write", "PUT", "/api/leave/settings", {"cover_consent": False}, ADMIN_UP),
     ("mail settings", "GET", "/api/leave/mail", None, ADMIN_UP),
     ("office apply", "POST", "/api/leave/preview?teacher=zz", {"type_code": "CL", "start": "2027-03-01", "end": "2027-03-01", "reason": "xxxxxx"}, ADMIN_UP),
 ]
@@ -145,5 +145,5 @@ def test_AU06_session_after_role_downgrade_loses_rights_immediately(W):
 
 def test_AU07_principal_cannot_edit_timetables_or_configure_leave(W):
     for method, path, body in (("POST", "/api/terms", {"name": "pp"}), ("POST", "/api/leave/holidays", {"date": "2031-02-02", "name": "n"}),
-                               ("PUT", "/api/leave/settings", {})):
+                               ("PUT", "/api/leave/settings", {"cover_consent": False})):
         assert W.prin.request(method, path, json=body, headers=H).status_code == 403

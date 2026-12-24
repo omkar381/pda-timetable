@@ -474,6 +474,12 @@ def check_flats(
                 Issue("warning", "teacher_week_limit", f"{nm.t(t)} teaches {h} hours a week (limit {teacher_limit(data, tch)} for {tch.cadre}).", teacher=t)
             )
 
+    # 7b. fair hours: nobody should always get the same hour of the day
+    from .analysis import same_hour_teachers
+
+    for r in same_hour_teachers(data, good):
+        issues.append(Issue("warning", "same_hour", f"{r['name']} gets only period {st.periods[r['peak_periods'][0]].label} in the whole week ({r['peak']} days). Share the hours more evenly.", teacher=r["id"]))
+
     # 8. completeness
     units = units if units is not None else build_units(data)
     if entries is not None:
@@ -971,6 +977,7 @@ def scorecard(data: TermData, flats: list[Flat], issues: list[Issue]) -> list[di
         ("Classes not placed", n("not_placed"), "low"),
         ("Teachers over weekly limit", over, "low"),
         ("Teacher-days over the daily limit", heavy_days, "low"),
+        ("Teachers who always get the same hour", n("same_hour", sev="warning"), "low"),
         ("Student free periods between classes", gaps(lambda f: f.sections), "low"),
         ("Teacher free periods between classes", gaps(lambda f: f.teachers), "low"),
         ("Same subject twice on one day", repeats, "low"),

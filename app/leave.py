@@ -19,7 +19,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import store
+from . import cover, store
 
 # ---------------------------------------------------------------- schema
 
@@ -256,7 +256,13 @@ DEFAULT_TYPES: list[dict] = [
     dict(code="AL", name="Academic Leave", sort=10, description="Higher studies / research / sabbatical, if the institution provides it.",
          config=dict(accrual="manual", count="calendar", min_notice_days=30, doc_after_days=0, doc_label="Admission / sponsorship letter",
                      chain=["hod", "principal"], source=UNVERIFIED)),
+    dict(code="CML", name="Commuted Leave", sort=11, description="Half-pay leave taken on full pay on medical grounds. The balance is kept in commuted (full-pay) days; the office debits twice as many half-pay days in the service register.",
+         config=dict(annual=10, accrual="yearly", year_basis="calendar", count="calendar", backdate_days=30, carry_forward=True, max_carry_forward=180,
+                     doc_after_days=0, doc_label="Medical certificate", chain=["hod", "principal"], source=UNVERIFIED)),
+    dict(code="RH", name="Restricted Holiday", sort=12, description="A holiday chosen by the teacher from the college's list of restricted holidays.",
+         config=dict(annual=2, accrual="yearly", year_basis="calendar", count="working", max_at_a_time=1, min_notice_days=1, chain=["hod"], source=UNVERIFIED)),
 ]
+ADDED_LATER = ("CML", "RH")  # v2.8: added once to databases made before
 
 
 class Letterhead(_B):
@@ -270,11 +276,23 @@ class Letterhead(_B):
     principal_title: str = "Principal"
 
 
+class RestrictedHoliday(_B):
+    date: str
+    name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("date")
+    @classmethod
+    def _d(cls, v):
+        return parse_date(v).isoformat()
+
+
 class LeaveSettings(_B):
     weekly_offs: list[int] = Field(default_factory=lambda: [6])  # Python weekday: Monday 0 ... Sunday 6
     off_saturdays: list[int] = Field(default_factory=list)  # e.g. [2, 4] = second and fourth Saturday off
     academic_start_month: int = Field(8, ge=1, le=12)
     low_balance: float = Field(2, ge=0, le=100)
+    cover_consent: bool = True  # a teacher can apply only after a colleague has agreed to take each class
+    restricted_holidays: list[RestrictedHoliday] = Field(default_factory=list)  # the days on which RH may be taken; empty = any day
     letterhead: Letterhead = Field(default_factory=Letterhead)
     verified_note: str = ""
 
@@ -309,6 +327,14 @@ def init() -> None:
                 cfg = TypeConfig.model_validate(t["config"])
                 c.execute("INSERT INTO leave_types(code, name, description, config, active, verified, sort, created_at, updated_at) VALUES (?,?,?,?,0,0,?,?,?)",
                           (t["code"], t["name"], t["description"], cfg.model_dump_json(), t["sort"], now, now))
+        elif not c.execute("SELECT 1 FROM leave_meta WHERE key='types_v28'").fetchone():
+            now = time.time()
+            for t in DEFAULT_TYPES:
+                if t["code"] in ADDED_LATER:
+                    c.execute("INSERT OR IGNORE INTO leave_types(code, name, description, config, active, verified, sort, created_at, updated_at) VALUES (?,?,?,?,0,0,?,?,?)",
+                              (t["code"], t["name"], t["description"], TypeConfig.model_validate(t["config"]).model_dump_json(), t["sort"], now, now))
+        c.execute("INSERT OR IGNORE INTO leave_meta(key, value) VALUES ('types_v28', '1')")
+    cover.init()
 
 
 def get_settings() -> LeaveSettings:
@@ -735,6 +761,12 @@ def check(staff: dict, body: AppIn, attachments: int = 0, today: Optional[dt.dat
             warnings.append(f"Applied {-notice} day(s) after the leave started (allowed for {t['name']}).")
     elif notice < cfg["min_notice_days"]:
         errors.append(f"{t['name']} needs {cfg['min_notice_days']} day(s) notice; the leave starts in {notice} day(s).")
+    if t["code"].upper() == "RH" and st.restricted_holidays:
+        allowed = {h.date: h.name for h in st.restricted_holidays}
+        wrong = [x["date"] for x in breakdown if x["counted"] and x["date"] not in allowed]
+        if wrong:
+            ahead = [f"{h.name} ({parse_date(h.date).strftime('%d-%m-%Y')})" for h in sorted(st.restricted_holidays, key=lambda h: h.date) if h.date >= today.isoformat()][:6]
+            errors.append("A Restricted Holiday can be taken only on a day in the college's list" + (": " + ", ".join(ahead) + "." if ahead else ". No day of the list is left."))
     need_doc = cfg["doc_after_days"] is not None and days > cfg["doc_after_days"]
     if need_doc and attachments == 0:
         errors.append(f"Attach a supporting document: {cfg['doc_label'] or 'supporting document'}.")

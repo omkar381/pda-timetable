@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from . import cie, mailer
+from . import cie, cover, mailer
 from . import leave as L
 from . import store
 from .substitute import Engine, Taken
@@ -64,6 +64,27 @@ class SubIn(BaseModel):
     date: str
     period: int
     key: Optional[str] = None
+
+
+class CoverItem(BaseModel):
+    date: str
+    period: int
+    key: str = Field(min_length=1, max_length=80)
+
+
+class CoverAsk(BaseModel):
+    start: str
+    end: str
+    half: str = ""
+    items: list[CoverItem] = Field(min_length=1, max_length=120)
+    message: str = Field("", max_length=300)
+    app_id: Optional[int] = None  # correcting an application that was sent back
+
+
+class CoverAnswer(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=120)
+    accept: bool
+    note: str = Field("", max_length=300)
 
 
 class AdjustIn(BaseModel):
@@ -355,7 +376,7 @@ def build_router(H: Helpers) -> APIRouter:
             out[d.isoformat()] = m
         return out
 
-    def taken_from(c, eng: Engine, app_id=None, app_open: bool = False, skip: Optional[tuple[str, int]] = None) -> Taken:
+    def taken_from(c, eng: Engine, app_id=None, app_open: bool = False, skip: Optional[tuple[str, int]] = None, own: Optional[tuple[str, str, int]] = None) -> Taken:
         """Everything already promised: substitutions of approved leaves (not the applications being decided),
         plus, for an application not yet approved, its own other choices."""
         rows = L.taken_rows(c, exclude_app=app_id)
@@ -367,6 +388,11 @@ def build_router(H: Helpers) -> APIRouter:
                 continue
             a, b = eng.slot_span(r["period"], r["duration"], r["kind"], r["start_min"], r["end_min"])
             tk.add(r["substitute_key"], r["date"], a, b, r["duration"] or 1)
+        # a colleague who has agreed to take a class is as good as busy (``own``: the very class that is being asked about)
+        for r in cover.promises(app_id):
+            if own and (r["asker_key"].lower(), r["date"], r["start_min"]) == own:
+                continue
+            tk.add(r["colleague_key"], r["date"], r["start_min"], r["end_min"], r["duration"] or 1)
         return tk
 
     def slot_dict(sl, free: list[dict]) -> dict:
@@ -618,13 +644,16 @@ def build_router(H: Helpers) -> APIRouter:
         if not cand:
             raise L.LeaveError(f"{(directory().get(key.lower()) or {}).get('name', key)} {why}, so cannot take this class.", 409)
 
-    def _check(staff: dict, body: L.AppIn, n_files: int, skip: Optional[int] = None) -> tuple[dict, list[dict], Optional[str]]:
+    def _check(staff: dict, body: L.AppIn, n_files: int, skip: Optional[int] = None, consent: bool = False) -> tuple[dict, list[dict], Optional[str]]:
         res = L.check(staff, body, n_files, skip_app=skip)
         a, b = L.parse_date(body.start), L.parse_date(body.end)
         imp, ttname = impact(staff, a, b, body.half) if (b - a).days <= 62 else ([], None)
         res["impact"], res["timetable"] = imp, ttname
         missing = [i for i in imp if not body.substitutes.get(f"{i['date']}|{i['period']}")]
-        if imp and missing:
+        if consent and L.get_settings().cover_consent and (b - a).days <= 62:
+            st = cover_state(staff, a, b, body.half, skip)
+            res["cover"] = {k: st[k] for k in ("total", "agreed", "open", "ready")}
+        elif imp and missing:
             res["warnings"].append(f"{len(missing)} of {len(imp)} class(es)/duties have no substitute proposed; free teachers are given them automatically when the leave is approved.")
         return res, imp, ttname
 
@@ -688,6 +717,8 @@ def build_router(H: Helpers) -> APIRouter:
         for addr in teacher_addrs(key):
             mailer.send_personal(addr, subject, heading, lines, facts, acts, kind, app_id, inst or institution())
 
+    r.mail_teacher = mail_teacher_key  # main.py sends the examination duties with it
+
     def notify_new(app: dict, verb: str = "New") -> None:
         ids = L.approvers_for(app)
         L.notify(ids, f"{verb} leave application: {app['teacher_name']}",
@@ -724,6 +755,265 @@ def build_router(H: Helpers) -> APIRouter:
         L.log_document(app_id, actor["username"], actor["role"], f"Sanction order {ref} version {version} generated" + (f": {note}" if note else ""))
         return fid
 
+
+    # ------------------------------------------------------------ class requests between teachers (asked before applying)
+
+    def req_text(r: dict) -> str:
+        i = r["info"]
+        return f"{dt.date.fromisoformat(r['date']).strftime('%d-%m-%Y')} {i.get('day', '')} {i.get('periods_text', '')} ({i.get('time', '')}) - {r['label']}" + (f" - {r['sections']}" if r["sections"] else "") \
+            + (f" - {i['rooms_text']}" if i.get("rooms_text") else "")
+
+    def release(rows: list[dict], why: str) -> None:
+        """Requests that are not needed any more: close them and tell the colleagues who had agreed (or were still asked)."""
+        by: dict[str, list] = defaultdict(list)
+        for x in rows:
+            if x["status"] in cover.LIVE and cover.set_status(x["id"], "closed", why):
+                by[x["colleague_key"]].append(x)
+        for key, xs in by.items():
+            L.notify(L.teacher_user_ids(key), "Class request closed", f"{why} You need not take: " + "; ".join(req_text(x) for x in xs[:3]) + ("; ..." if len(xs) > 3 else ""), "#/leave/requests")
+            if any(x["status"] == "accepted" for x in xs):
+                mail_teacher_key(key, f"Class request closed: {xs[0]['asker_name']}", "Class request closed", [why, "You need not take:"] + [req_text(x) for x in xs], [], None, "cover")
+
+    @scoped
+    def cover_state(staff: dict, a: dt.date, b: dt.date, half: str, app_id: Optional[int] = None) -> dict:
+        """Every class missed in these dates, who can take it, who was asked and what they said.
+        state: agreed | waiting | todo | nobody (no free colleague is left to ask: the HOD arranges it) | past (the date is over)."""
+        dates = work_dates(a, b)
+        away = away_map(dates)
+        today = dt.date.today().isoformat()
+        reqs: dict[tuple[str, int], list] = defaultdict(list)
+        for x in cover.of_asker(staff["key"], a.isoformat(), b.isoformat(), app_id):
+            reqs[(x["date"], x["start_min"])].append(x)
+        out, agreed = [], []
+        for sl, eng, o in slots_for(staff["key"], dates, half)[0]:
+            rs = reqs.get((sl.date, sl.start), [])
+            with store.conn() as c:
+                taken = taken_from(c, eng, app_id, own=(staff["key"].lower(), sl.date, sl.start))
+            cands = eng.candidates(sl, o["teacher_id"], away, taken)
+            free = {x["key"].lower() for x in cands}
+            said_no = {x["colleague_key"].lower() for x in rs if x["status"] == "declined"}
+            yes = next((x for x in rs if x["status"] == "accepted"), None)
+            lost = None
+            if yes and yes["colleague_key"].lower() not in free:  # got a class, a duty or leave after agreeing
+                lost, yes = yes, None
+            wait = [x for x in rs if x["status"] == "asked" and x["colleague_key"].lower() in free]
+            left = [x for x in cands if x["key"].lower() not in said_no]
+            state = "agreed" if yes else "past" if sl.date < today else "waiting" if wait else "todo" if left else "nobody"
+            if yes:
+                agreed.append({**yes, "slot_key": sl.key})
+            d = slot_dict(sl, [{"key": x["key"], "name": x["name"], "load": x["load"], "basis": x["basis"], "overload": x["overload"]} for x in left])
+            d.update(state=state, requests=[{k: x[k] for k in ("id", "colleague_key", "colleague_name", "status", "reply", "created_at", "answered_at")} for x in rs if x["status"] != "closed"],
+                     lost=lost["colleague_name"] if lost else None)
+            out.append(d)
+        opened = sum(1 for x in out if x["state"] in ("todo", "waiting"))
+        return {"slots": out, "total": len(out), "agreed": len(agreed), "open": opened, "ready": opened == 0, "required": L.get_settings().cover_consent, "agreed_rows": agreed}
+
+    def settle_cover(s: dict, body: L.AppIn, imp: list[dict], app_id: Optional[int]) -> list[dict]:
+        """At submission: every class must have a colleague who agreed (when the office asks for it). Agreed colleagues become the substitutes."""
+        a, b = L.parse_date(body.start), L.parse_date(body.end)
+        if (b - a).days > 62:
+            return []
+        st = cover_state(s, a, b, body.half, app_id)
+        if st["required"] and not st["ready"]:
+            miss = [f"{x['day']} {dt.date.fromisoformat(x['date']).strftime('%d-%m-%Y')} {x['periods_text']}" for x in st["slots"] if x["state"] in ("todo", "waiting")]
+            raise L.LeaveError(f"{st['open']} of {st['total']} class(es) have no colleague who has agreed yet: {', '.join(miss[:6])}{' ...' if len(miss) > 6 else ''}. "
+                               "Ask a free colleague and apply when they accept.", 409)
+        for x in st["agreed_rows"]:
+            body.substitutes[x["slot_key"]] = x["colleague_key"]
+        return st["agreed_rows"]
+
+    def break_promises_of(app: dict) -> None:
+        """A teacher whose own leave is now approved cannot keep the classes they had agreed to take on those days."""
+        lunch = 13 * 60
+        for x in cover.promises():
+            if x["colleague_key"].lower() != app["teacher_key"].lower() or not app["start"] <= x["date"] <= app["end"]:
+                continue
+            if (app["half"] == "FN" and x["start_min"] >= lunch) or (app["half"] == "AN" and x["start_min"] < lunch):
+                continue
+            back_out(x, "is on leave that day")
+
+    def back_out(x: dict, why: str) -> None:
+        if not cover.set_status(x["id"], "declined", why, ("accepted",)):
+            return
+        body = f"{x['colleague_name']} {why} and cannot take {req_text(x)}."
+        L.notify(L.teacher_user_ids(x["asker_key"]), "A colleague cannot take your class any more", body + ("" if x["app_id"] else " Please ask somebody else."), "#/leave/requests")
+        mail_teacher_key(x["asker_key"], f"Class request: {x['colleague_name']} cannot take it any more", "A colleague cannot take your class any more", [body], [], x["app_id"], "cover")
+        app = L.get_app(x["app_id"]) if x["app_id"] else None
+        if app and app["status"] in L.OPEN:
+            cover.clear_sub(app["id"], x["date"], x["start_min"], f"{x['colleague_name']} {why}")
+            L.log_document(app["id"], x["colleague_key"], "faculty", body)
+            L.notify(L.approvers_for({**app, "stage_name": app["chain"][min(app["stage"], len(app["chain"]) - 1)]}), f"Class without a teacher: {app['teacher_name']}", body, f"#/leave/app/{app['id']}")
+
+    def own_app(s: dict, app_id: Optional[int]) -> Optional[int]:
+        if app_id is None:
+            return None
+        app = L.get_app(app_id)
+        if not app or app["teacher_key"].lower() != s["key"].lower() or app["status"] != "clarification":
+            raise L.LeaveError("Leave application not found.", 404)
+        return app_id
+
+    def cover_dates(start: str, end: str, half: str) -> tuple[dt.date, dt.date]:
+        a, b = L.parse_date(start), L.parse_date(end)
+        if b < a:
+            raise L.LeaveError("The “To” date is before the “From” date.")
+        if (b - a).days > 62:
+            raise L.LeaveError("Colleagues can be asked for at most two months at a time. For a longer leave the HOD makes the arrangement.")
+        if half not in ("", "FN", "AN"):
+            raise L.LeaveError("Half must be empty, FN or AN.")
+        return a, b
+
+    def cover_view(s: dict, a: dt.date, b: dt.date, half: str, app_id: Optional[int]) -> dict:
+        st = cover_state(s, a, b, half, app_id)
+        st.pop("agreed_rows")
+        return st
+
+    @r.get("/api/leave/me/cover")
+    def my_cover(start: str, end: str, half: str = "", app_id: Optional[int] = None, user: dict = Depends(current_user)):
+        s = me_staff(user)
+        return wrap(lambda: cover_view(s, *cover_dates(start, end, half), half, own_app(s, app_id)))
+
+    @r.post("/api/leave/me/cover/ask")
+    def my_cover_ask(body: CoverAsk, user: dict = Depends(current_user)):
+        s = me_staff(user)
+
+        def go():
+            a, b = cover_dates(body.start, body.end, body.half)
+            own_app(s, body.app_id)
+            asked: dict[str, list] = defaultdict(list)
+            skipped: list[str] = []
+            with allot_lock:
+                st = {f"{x['date']}|{x['period']}": x for x in cover_state(s, a, b, body.half, body.app_id)["slots"]}
+                sls = {sl.key: sl for sl, _, _ in slots_for(s["key"], work_dates(a, b), body.half)[0]}
+                for it in body.items:
+                    k = f"{it.date}|{it.period}"
+                    x, col = st.get(k), directory().get(it.key.lower())
+                    if not x or k not in sls:
+                        raise L.LeaveError("That class is not in these dates. Reload the page.", 409)
+                    if not col:
+                        raise L.LeaveError("Unknown faculty member.", 404)
+                    where = f"{x['day']} {x['periods_text']}"
+                    if x["state"] == "agreed":
+                        skipped.append(f"{where}: a colleague has already agreed")
+                    elif x["state"] == "past":
+                        skipped.append(f"{where}: the date is over")
+                    elif any(q["status"] == "asked" and q["colleague_key"].lower() == it.key.lower() for q in x["requests"]) or any(y["date"] == it.date and y["start_min"] == x["start"] for y in asked[col["key"]]):
+                        skipped.append(f"{where}: {col['name']} has already been asked")
+                    elif it.key.lower() not in {f["key"].lower() for f in x["free"]}:
+                        skipped.append(f"{where}: {col['name']} is not free any more, or has said no")
+                    else:
+                        rid = cover.add(s, col, sls[k], body.message.strip())
+                        if body.app_id:
+                            cover.tie([rid], body.app_id)
+                        asked[col["key"]].append(cover.get(rid))
+            n = sum(len(v) for v in asked.values())
+            if not n:
+                raise L.LeaveError("Nobody was asked. " + "; ".join(skipped) + ".", 409)
+            cfg = mailer.load()
+            for key, rs in asked.items():
+                if not rs:
+                    continue
+                what = [req_text(x) for x in rs]
+                L.notify(L.teacher_user_ids(key), f"{s['name']} asks you to take {len(rs)} class(es)", "; ".join(what[:4]) + ("; ..." if len(what) > 4 else ""), "#/leave/requests")
+                tok = mailer.cover_token([x["id"] for x in rs], key)
+                acts = [("Answer this request", f"{cfg.public_url}/cover-mail/{tok}"), ("Open the timetable system", f"{cfg.public_url}/#/leave/requests")] if cfg.public_url else []
+                for addr in teacher_addrs(key):
+                    mailer.send_personal(addr, f"Class request from {s['name']}: {len(rs)} class(es)", "Can you take these classes?",
+                                         [f"{s['name']} plans to be on leave and asks whether you can take:"] + what + ([f"Message: {body.message.strip()}"] if body.message.strip() else [])
+                                         + ["You are free at these times according to the timetable. Please accept or decline; the leave can be applied for only after a colleague accepts."],
+                                         [], acts, "cover", None, institution())
+            store.audit(user["username"], "cover_asked", {"teacher": s["key"], "requests": n})
+            return {"asked": n, "skipped": skipped, "cover": cover_view(s, a, b, body.half, body.app_id)}
+        return wrap(go)
+
+    @r.post("/api/leave/me/cover/{rid}/cancel")
+    def my_cover_cancel(rid: int, user: dict = Depends(current_user)):
+        s = me_staff(user)
+        with allot_lock:
+            x = cover.get(rid)
+            if not x or x["asker_key"].lower() != s["key"].lower():
+                raise HTTPException(404, "Request not found.")
+            if x["app_id"] and (L.get_app(x["app_id"]) or {}).get("status") in ("pending", "approved"):
+                raise HTTPException(409, "This class is part of a leave application. Withdraw the application, or ask the HOD to change the arrangement.")
+            if x["status"] not in cover.LIVE:
+                raise HTTPException(409, "This request is already closed.")
+            release([x], f"{s['name']} no longer needs a teacher for this class.")
+        return {"ok": True}
+
+    @r.get("/api/leave/me/requests")
+    def my_requests(user: dict = Depends(current_user)):
+        s = me_staff(user)
+        today = dt.date.today().isoformat()
+        return {"received": [x for x in cover.received(s["key"], today) if x["app_status"] in (None,) + L.OPEN], "sent": [x for x in cover.sent(s["key"], today) if not x["app_id"]]}
+
+    def answer(key: str, ids: list[int], accept: bool, note: str) -> dict:
+        """A colleague says yes or no to one or more requests. Everything is checked again: things may have changed since they were asked."""
+        done, problems = [], []
+        with allot_lock, scope():
+            for rid in dict.fromkeys(ids):
+                x = cover.get(rid)
+                if not x or x["colleague_key"].lower() != key.lower():
+                    raise L.LeaveError("Request not found.", 404)
+                txt = req_text(x)
+                if x["status"] == "accepted" and not accept:
+                    app = L.get_app(x["app_id"]) if x["app_id"] else None
+                    if app and app["status"] == "approved":
+                        problems.append(f"{txt}: the leave is already approved. Please speak to the HOD.")
+                    else:
+                        back_out(x, "is not able to take it after all" + (f" ({note.strip()})" if note.strip() else ""))
+                        done.append(x)
+                    continue
+                if x["status"] != "asked":
+                    problems.append(f"{txt}: " + ("you have already accepted this." if x["status"] == "accepted" else "this request is closed; a teacher has been found or it is not needed any more."))
+                    continue
+                if x["date"] < dt.date.today().isoformat():
+                    problems.append(f"{txt}: the date is over.")
+                    continue
+                if not accept:
+                    cover.set_status(rid, "declined", note.strip(), ("asked",))
+                    done.append(x)
+                    continue
+                staff = directory().get(x["asker_key"].lower())
+                d = L.parse_date(x["date"])
+                hit = next(((sl, eng, o) for sl, eng, o in slots_for(staff["key"], [d], "")[0] if sl.start == x["start_min"] and sl.kind == x["kind"]), None) if staff else None
+                if not hit:
+                    cover.set_status(rid, "closed", "The timetable has changed; this class does not take place then.", ("asked",))
+                    problems.append(f"{txt}: the timetable has changed and this class does not take place then.")
+                    continue
+                sl, eng, o = hit
+                with store.conn() as c:
+                    taken = taken_from(c, eng, None, own=(x["asker_key"].lower(), x["date"], x["start_min"]))
+                cand, why = eng.check_key(key, sl, o["teacher_id"], away_map([d]), taken)
+                if not cand:
+                    problems.append(f"{txt}: you cannot take it - your record shows that this teacher {why}.")
+                    continue
+                if any(y["status"] == "accepted" for y in cover.siblings(x)):
+                    problems.append(f"{txt}: another teacher has already agreed.")
+                    continue
+                cover.set_status(rid, "accepted", note.strip(), ("asked",))
+                done.append(x)
+                release(cover.siblings(x), "Another teacher has agreed to take this class.")
+        by: dict[str, list] = defaultdict(list)
+        for x in done:
+            if x["status"] == "asked":  # (a promise taken back has told the asker already)
+                by[x["asker_key"]].append(x)
+        me = (directory().get(key.lower()) or {}).get("name", key)
+        for ak, xs in by.items():
+            word = "accepted" if accept else "declined"
+            tail = f" Message: {note.strip()}" if note.strip() else ""
+            L.notify(L.teacher_user_ids(ak), f"{me} {word} your class request", "; ".join(req_text(x) for x in xs[:4]) + tail, "#/leave/requests")
+            mail_teacher_key(ak, f"{me} {word} your class request", f"{me} {word} your request", [req_text(x) for x in xs] + ([tail.strip()] if tail else [])
+                             + (["When every class has a teacher you can apply for the leave."] if accept else ["Please ask another free colleague."]), [], None, "cover")
+        return {"done": len(done), "problems": problems}
+
+    @r.post("/api/leave/me/requests/answer")
+    def my_answer(body: CoverAnswer, user: dict = Depends(current_user)):
+        s = me_staff(user)
+        res = wrap(lambda: answer(s["key"], body.ids, body.accept, body.note))
+        store.audit(user["username"], "cover_answered", {"accept": body.accept, "ids": body.ids, "done": res["done"]})
+        if not res["done"]:
+            raise HTTPException(409, " ".join(res["problems"]) or "Nothing was changed.")
+        return res
+
     # ------------------------------------------------------------ teacher (faculty PWA)
 
     def me_staff(user: dict) -> dict:
@@ -747,7 +1037,7 @@ def build_router(H: Helpers) -> APIRouter:
     @r.post("/api/leave/me/preview")
     def my_preview(body: L.AppIn, attachments: int = 0, skip: Optional[int] = None, user: dict = Depends(current_user)):
         s = me_staff(user)
-        return wrap(lambda: _check(s, body, attachments, skip)[0])
+        return wrap(lambda: _check(s, body, attachments, skip, consent=True)[0])
 
     @r.post("/api/leave/me/apply")
     async def my_apply(data: str = Form(...), files: list[UploadFile] = File(default=[]), user: dict = Depends(current_user)):
@@ -759,9 +1049,21 @@ def build_router(H: Helpers) -> APIRouter:
         except L.LeaveError as e:
             raise HTTPException(e.status, str(e))
 
+    def _uncovered(res: dict) -> None:
+        """Tell the approver about classes for which nobody could be asked."""
+        c = res.get("cover")
+        if c and c["total"] > c["agreed"]:
+            res["warnings"].append(f"{c['total'] - c['agreed']} of {c['total']} class(es)/duties have no colleague who agreed, because nobody was free; free teachers are looked for again when the leave is approved.")
+
     def _submit(s: dict, body: L.AppIn, ups: list, user: dict) -> dict:
-        res, imp, _ = _check(s, body, len(ups))
-        app_id = L.create_app(s, body, user, imp, res)
+        with allot_lock:  # nobody can take back an agreement between the check and the saving
+            own = user["role"] == "faculty"
+            res, imp, _ = _check(s, body, len(ups), consent=own)
+            agreed = settle_cover(s, body, imp, None) if own else []
+            _uncovered(res)
+            app_id = L.create_app(s, body, user, imp, res)
+            cover.tie([r["id"] for r in agreed], app_id)
+            cover.mark_agreed(app_id, agreed)
         for name, content, mime in ups:
             L.add_file(app_id, "attachment", name, content, mime, user["username"])
         app = L.get_app(app_id)
@@ -783,6 +1085,7 @@ def build_router(H: Helpers) -> APIRouter:
         a = wrap(lambda: L.withdraw(app_id, user, s["key"]))
         L.notify(L.approvers_for({**a, "stage_name": a["chain"][min(a["stage"], len(a["chain"]) - 1)]}), f"Leave application withdrawn: {a['teacher_name']}",
                  f"{a['type_name']} · {a['start']} to {a['end']}", f"#/leave/app/{a['id']}")
+        release(cover.of_app(app_id), f"{a['teacher_name']} withdrew the leave application.")
         return a
 
     @r.post("/api/leave/me/apps/{app_id}/resubmit")
@@ -793,8 +1096,15 @@ def build_router(H: Helpers) -> APIRouter:
             ups = await _files(files)
             old = L.app_detail(app_id)
             have = len([f for f in old["files"] if f["kind"] == "attachment"])
-            res, imp, _ = _check(s, body, have + len(ups), skip=app_id)
-            a = L.resubmit(app_id, revision, s, body, user, imp, res)
+            with allot_lock:
+                res, imp, _ = _check(s, body, have + len(ups), skip=app_id, consent=True)
+                agreed = settle_cover(s, body, imp, app_id)
+                _uncovered(res)
+                a = L.resubmit(app_id, revision, s, body, user, imp, res)
+                cover.tie([r["id"] for r in agreed], app_id)
+                cover.mark_agreed(app_id, agreed)
+            keep = {r["id"] for r in agreed}
+            release([r for r in cover.of_app(app_id) if r["status"] in cover.LIVE and r["id"] not in keep], f"{a['teacher_name']} changed the leave dates.")
             for name, content, mime in ups:
                 L.add_file(app_id, "attachment", name, content, mime, user["username"])
         except L.LeaveError as e:
@@ -849,7 +1159,12 @@ def build_router(H: Helpers) -> APIRouter:
         on = [a for a in apps if a["status"] == "approved" and a["start"] <= today <= a["end"]]
         up = sorted([a for a in apps if a["status"] == "approved" and a["start"] > today], key=lambda a: a["start"])[:20]
         types = L.list_types()
-        return {"to_act": mine, "on_leave_today": on, "upcoming": up, "pending_total": len([a for a in apps if a["status"] in L.OPEN]),
+        for a in mine:
+            subs = L.app_detail(a["id"])["substitutes"]
+            a["cover_total"], a["cover_agreed"], a["cover_set"] = len(subs), sum(1 for x in subs if x["source"] == "agreed" and x["substitute_key"]), sum(1 for x in subs if x["substitute_key"])
+        dirx = directory()
+        reqs = [x for x in cover.upcoming(today) if not deps or (dirx.get(x["asker_key"].lower()) or {}).get("department", "") in deps]
+        return {"to_act": mine, "cover_requests": reqs, "on_leave_today": on, "upcoming": up, "pending_total": len([a for a in apps if a["status"] in L.OPEN]),
                 "unverified_types": [t["code"] for t in types if not t["verified"]], "active_types": len([t for t in types if t["active"]]),
                 "departments": departments(), "scope": deps, "role": user["role"]}
 
@@ -885,6 +1200,7 @@ def build_router(H: Helpers) -> APIRouter:
     def app_get(app_id: int, user: dict = Depends(staff_only)):
         a = visible(wrap(lambda: L.app_detail(app_id)), user)
         a["can_act"] = L.can_act(a, user)
+        a["cover"] = [x for x in cover.of_asker(a["teacher_key"], a["start"], a["end"], app_id) if x["app_id"] == app_id or a["status"] in L.OPEN]
         st = L.get_settings()
         t = L.get_type(a["type_code"])
         a["account"] = L.account(a["teacher_key"], a["cadre"], t, a["year_key"], st) if t else None
@@ -927,6 +1243,7 @@ def build_router(H: Helpers) -> APIRouter:
             try:
                 arr = allot_app(app_id, user["username"])
                 reallot_for_leave_of(L.get_app(app_id), user["username"])
+                break_promises_of(L.get_app(app_id))
             except Exception as e:  # the leave stays approved; the HOD can press "Allot automatically" again
                 arr = {"slots": 0, "assigned": 0, "unfilled": 0, "note": f"Automatic arrangement failed: {e}"}
                 L.log_document(app_id, user["username"], user["role"], arr["note"])
@@ -957,6 +1274,7 @@ def build_router(H: Helpers) -> APIRouter:
     def app_reject(app_id: int, body: Decision, user: dict = Depends(staff_only)):
         a = _decide(app_id, user, lambda: L.reject(app_id, body.revision, user, body.comment))
         notify_teacher(a, f"Leave not approved: {a['type_name']}", f"{a['start']} to {a['end']}. Reason: {body.comment}")
+        release(cover.of_app(app_id), f"The leave of {a['teacher_name']} was not approved.")
         return a
 
     @r.post("/api/leave/apps/{app_id}/clarify")
@@ -975,6 +1293,8 @@ def build_router(H: Helpers) -> APIRouter:
         except Exception as e:
             L.log_document(app_id, user["username"], user["role"], f"Cancellation copy of the order could not be made: {e}")
         notify_teacher(a, f"Approved leave cancelled: {a['type_name']}", f"{a['start']} to {a['end']}. {body.comment}. The days are back in your balance.")
+        for x in cover.of_app(app_id):  # the arrangement itself is taken back below, with its own message
+            cover.set_status(x["id"], "closed", "The leave was cancelled.")
         told = {x["substitute_key"] for x in L.app_detail(app_id)["substitutes"] if x["substitute_key"]}
         for k in told:
             L.notify(L.teacher_user_ids(k), "Class arrangement cancelled", f"{a['teacher_name']}'s leave was cancelled; you need not take the classes.", "#/leave")
@@ -1016,6 +1336,8 @@ def build_router(H: Helpers) -> APIRouter:
             if body.key:
                 wrap(lambda: validate_manual(a, body.date, body.period, body.key))
             wrap(lambda: L.set_substitute(app_id, body.date, body.period, body.key, name, user["username"], confirm=a["status"] == "approved"))
+        if a["status"] != "approved" and old and old["source"] == "agreed" and (old["substitute_key"] or "").lower() != (body.key or "").lower():
+            release([x for x in cover.of_app(app_id) if x["status"] == "accepted" and x["date"] == body.date and x["start_min"] == old["start_min"]], "The HOD has arranged this class differently.")
         if a["status"] == "approved":
             what = f"{body.date} {(json.loads(old['info']) if old else {}).get('periods_text', '')} {old['label'] if old else ''} ({old['sections'] if old else ''})"
             if body.key and (not old or (old["substitute_key"] or "").lower() != body.key.lower()):
@@ -1549,9 +1871,40 @@ def build_router(H: Helpers) -> APIRouter:
                 return _mail_page("Reason needed", ["Go back and write the reason (at least 5 characters)."], status=400)
             a = L.reject(app["id"], app["revision"], user, reason.strip())
             notify_teacher(a, f"Leave not approved: {a['type_name']}", f"{a['start']} to {a['end']}. Reason: {reason.strip()}")
+            release(cover.of_app(app["id"]), f"The leave of {a['teacher_name']} was not approved.")
             store.audit(user["username"], "leave_mail_reject", {"app": app["id"]})
             return _mail_page("Rejected", ["The leave is rejected and the teacher has been told the reason."])
         except (L.LeaveError, store.Conflict) as e:
             return _mail_page("Not done", [str(e)], status=409)
+
+    @r.get("/cover-mail/{token}")
+    def cover_link(token: str):
+        d = mailer.read_cover_token(token)
+        if not d:
+            return _mail_page("This link is not valid", ["The link has expired or was copied incompletely. Open the timetable system and answer there."], status=400)
+        rows = [x for x in (cover.get(i) for i in d["c"]) if x and x["colleague_key"].lower() == d["t"].lower()]
+        live = [x for x in rows if x["status"] == "asked"]
+        if not live:
+            return _mail_page("Already answered", ["This request has been answered, or a teacher has been found. Nothing more is needed."], status=409)
+        form = ('<form method="post"><p><label>Message (optional)</label></p><textarea name="note" rows="2" maxlength="300"></textarea>'
+                '<p><button type="submit" name="answer" value="yes">I will take ' + ("this class" if len(live) == 1 else f"all {len(live)} classes") + '</button> '
+                '<button class="red" type="submit" name="answer" value="no">I cannot</button></p></form>')
+        return _mail_page(f"{live[0]['asker_name']} asks you to take {len(live)} class(es)", [req_text(x) for x in live] + (["To accept only some of them, open the timetable system."] if len(live) > 1 else []), form)
+
+    @r.post("/cover-mail/{token}")
+    def cover_answer(token: str, answer_: str = Form("", alias="answer"), note: str = Form("")):
+        d = mailer.read_cover_token(token)
+        if not d or answer_ not in ("yes", "no"):
+            return _mail_page("This link is not valid", ["Open the timetable system and answer there."], status=400)
+        ids = [i for i in d["c"] if (cover.get(i) or {}).get("status") == "asked"]
+        if not ids:
+            return _mail_page("Already answered", ["This request has been answered, or a teacher has been found."], status=409)
+        try:
+            res = answer(d["t"], ids, answer_ == "yes", note[:300])
+        except L.LeaveError as e:
+            return _mail_page("Not done", [str(e)], status=409)
+        if not res["done"]:
+            return _mail_page("Not done", res["problems"], status=409)
+        return _mail_page("Thank you", [("You have agreed to take " if answer_ == "yes" else "You have declined ") + f"{res['done']} class(es). The teacher has been told."] + res["problems"])
 
     return r

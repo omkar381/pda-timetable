@@ -149,16 +149,29 @@ def seed(app) -> int:
         c = client_for(key)
         body = {"type_code": code, "start": a.isoformat(), "end": b.isoformat(), "half": half, "reason": reason,
                 "contact": contact, "substitutes": {}}
-        if subs:
-            prev = c.call("POST", "/api/leave/me/preview", params={"attachments": 1 if doc else 0}, json=body)
-            used: set[str] = set()
-            for i in prev.get("impact", []):
-                pick = next((f["key"] for f in i["free"] if f["key"] not in used), None)
-                if pick:
-                    used.add(pick)
-                    body["substitutes"][f"{i['date']}|{i['period']}"] = pick
+        if subs:  # as in real use: colleagues are asked first and agree
+            ask_colleagues(key, a, b, half)
         files = [("files", (doc[0], _mock_pdf(doc[0].rsplit(".", 1)[0].replace("_", " "), doc[1]), "application/pdf"))] if doc else []
+        if not subs:  # entered by the office (a paper application): nobody has been asked
+            return office.call("POST", "/api/leave/apply", data={"data": json.dumps(body), "teacher": key}, files=files)["app"]
         return c.call("POST", "/api/leave/me/apply", data={"data": json.dumps(body)}, files=files)["app"]
+
+    def ask_colleagues(key: str, a: dt.date, b: dt.date, half: str = "", answer: bool = True, limit: int = 0) -> None:
+        c = client_for(key)
+        when = {"start": a.isoformat(), "end": b.isoformat(), "half": half}
+        slots = [x for x in c.call("GET", "/api/leave/me/cover", params=when)["slots"] if x["state"] == "todo"]
+        used: dict[str, int] = {}
+        for x in slots[: limit or None]:
+            if not x["free"]:
+                continue
+            pick = min(x["free"][:6], key=lambda f: used.get(f["key"], 0))["key"]
+            used[pick] = used.get(pick, 0) + 1
+            c.call("POST", "/api/leave/me/cover/ask", ok=(200, 409), json={**when, "items": [{"date": x["date"], "period": x["period"], "key": pick}], "message": "Kindly help."})
+            if answer:
+                mate = client_for(pick)
+                ids = [q["id"] for q in mate.call("GET", "/api/leave/me/requests")["received"] if q["status"] == "asked" and q["asker_key"].lower() == key.lower()]
+                if ids:
+                    mate.call("POST", "/api/leave/me/requests/answer", ok=(200, 409), json={"ids": ids, "accept": True, "note": ""})
 
     hodc, princ = _Client(app, hod), _Client(app, store.get_user(prin["username"]))
 
@@ -237,6 +250,11 @@ def seed(app) -> int:
         act(hodc, a["id"], "approve", "Recommended.")
         act(princ, a["id"], "approve", "Sanctioned.")
 
-    for fn in (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10):
+    # a teacher who has only asked colleagues so far: requests waiting for an answer
+    def s11():
+        d = nth_work_day(9)
+        ask_colleagues("Radha B", d, d, answer=False)
+
+    for fn in (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11):
         step(fn)
     return made

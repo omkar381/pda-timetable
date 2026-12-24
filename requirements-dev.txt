@@ -2,3 +2,4 @@
 pytest
 # httpx is in requirements.txt (the demo seeder uses it)
 pypdfium2
+pypdf

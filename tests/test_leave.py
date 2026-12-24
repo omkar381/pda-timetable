@@ -68,6 +68,8 @@ def build_env(TAG):
     # all default leave types verified and enabled; no weekly off except Sunday; no holidays from other tests
     for t in L.list_types():
         assert su.post(f"/api/leave/types/{t['code']}/verify", headers=H).status_code == 200
+    # these tests are about the rest of the leave process; asking colleagues first has its own tests (test_cover.py)
+    L.save_settings(L.get_settings().model_copy(update={"cover_consent": False}))
     hod_cse = mk_user(f"hodcse_{TAG}", "admin", departments=["CSE"])
     hod_ece = mk_user(f"hodece_{TAG}", "admin", departments=["ECE"])
     prin = mk_user(f"prin_{TAG}", "principal")
@@ -277,6 +279,8 @@ def test_blackout_and_holiday(env):
     assert any("SEE exams" in x for x in pv["errors"])
     pv = env["t1"].post("/api/leave/me/preview", json={"type_code": "OD", "start": e.isoformat(), "end": e.isoformat(), "reason": "Exam duty at VTU"}, headers=H).json()
     assert not any("SEE exams" in x for x in pv["errors"])
+    hid = next(x["id"] for x in L.list_holidays() if x["date"] == d.isoformat())
+    assert env["su"].delete(f"/api/leave/holidays/{hid}", headers=H).status_code == 200  # other tests of the same run use this date
 
 
 def test_attachment_required_and_checked(env):

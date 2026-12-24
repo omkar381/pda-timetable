@@ -174,18 +174,75 @@ def test_xlsx(data: TermData, name: str, term_label: str, view: dict) -> bytes:
                 y += 1
         for c, w in enumerate([10, 11, 24, 12, 14, 28, 28, 16], 1):
             ws.column_dimensions[get_column_letter(c)].width = w
+    if view.get("squad"):
+        _list_sheet(wb, "Squad", ["Date", "Day", "Session", "Time", "Squad members"], [[b["date_text"], b["weekday"], "Forenoon" if b["half"] == "FN" else "Afternoon", b["time_text"], ", ".join(b["names"])] for b in view["squad"]], [11, 12, 12, 26, 60])
+    if any(x["attender"] for x in view.get("attend", [])):
+        _list_sheet(wb, "Attenders", ["Date", "Time", "Hall", "Class", "Attender", "Phone"], [[x["date_text"], x["time_text"], x["room_name"], ", ".join(x["classes"]), x["attender_name"], x["phone"]] for x in view["attend"]], [11, 12, 12, 18, 28, 16])
     ws = wb.create_sheet("Duties")
-    for c, v in enumerate(["Faculty", "Duties", "Date", "Time", "Class", "Subject", "Halls", "Role"], 1):
+    for c, v in enumerate(["Faculty", "Duties", "Date", "Time", "Class", "Subject", "Halls", "Role", "Attender"], 1):
         cell = ws.cell(row=1, column=c, value=v)
         cell.font, cell.fill = bold, head_fill
     y = 2
     for d in view["duties"]:
         for x in d["items"]:
-            for c, v in enumerate([d["name"], d["count"], x["date_text"], x["time_text"], x["class"], x["subject"], " & ".join(x["rooms"]), x["role"]], 1):
+            for c, v in enumerate([d["name"], d["count"], x["date_text"], x["time_text"], x["class"], x["subject"], " & ".join(x["rooms"]), x["role"], ", ".join(a["name"] + (f" ({a['phone']})" if a["phone"] else "") for a in x.get("attenders", []))], 1):
                 ws.cell(row=y, column=c, value=v)
             y += 1
-    for c, w in enumerate([30, 8, 11, 24, 10, 12, 16, 16], 1):
+    for c, w in enumerate([30, 8, 11, 24, 10, 12, 16, 16, 30], 1):
         ws.column_dimensions[get_column_letter(c)].width = w
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
+
+
+def _list_sheet(wb, title: str, head: list[str], rows: list[list], widths: list[int]) -> None:
+    ws = wb.create_sheet(title)
+    for i, (v, w) in enumerate(zip(head, widths), 1):
+        c = ws.cell(row=1, column=i, value=v)
+        c.font, c.fill = Font(bold=True), PatternFill("solid", fgColor="E5E7EB")
+        ws.column_dimensions[get_column_letter(i)].width = w
+    for y, row in enumerate(rows, 2):
+        for i, v in enumerate(row, 1):
+            c = ws.cell(row=y, column=i, value=v)
+            if isinstance(v, str):
+                c.data_type = "s"  # a name or number that starts with + or = stays text
+
+
+def _list_pdf(data: TermData, title: str, head: list[str], rows: list[list[str]], widths: list[int], note: str = "", breaks: tuple = ()) -> bytes:
+    buf = io.BytesIO()
+    doc = _doc(buf, A4, title)
+    W = A4[0] - 16 * mm
+    stamp = time.strftime("Generated %d-%m-%Y %H:%M")
+    k = W / sum(widths)
+    t = Table([[_p(x, S_H) for x in head]] + [[_p(v, S_CB if i == 0 else S_C) for i, v in enumerate(r)] for r in rows], colWidths=[w * k for w in widths], repeatRows=1)
+    st = [("GRID", (0, 0), (-1, -1), 0.5, LINE), ("BOX", (0, 0), (-1, -1), 1.1, INK), ("BACKGROUND", (0, 0), (-1, 0), SHADE_HEAD), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+          ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]
+    st += [("LINEABOVE", (0, i + 1), (-1, i + 1), 1.1, INK) for i in breaks]
+    t.setStyle(TableStyle(st))
+    story = [_letterhead(data, title, W), Spacer(1, 8), t, Spacer(1, 8)]
+    if note:
+        story.append(_p(note, _ps("dutynote", 8, align=TA_LEFT, leading=10.5)))
+    story += [Spacer(1, 34), _p("Signature of HOD", S_SIG)]
+    doc.build(story, onFirstPage=_footer(data, stamp), onLaterPages=_footer(data, stamp))
+    return buf.getvalue()
+
+
+def squad_pdf(data: TermData, name: str, view: dict) -> bytes:
+    rows, breaks = [], []
+    for b in view["squad"]:
+        breaks.append(len(rows))
+        for i, n in enumerate(b["names"] or [""]):
+            rows.append([f"{b['date_text']}\n{b['weekday']}" if i == 0 else "", f"{'Forenoon' if b['half'] == 'FN' else 'Afternoon'}\n{b['time_text']}" if i == 0 else "", n or "to be named", "", ""])
+    return _list_pdf(data, f"{name} - squad", ["Date", "Session", "Squad member", "Signature", "Remarks"], rows, [20, 34, 46, 28, 34],
+                     "", tuple(breaks[1:]))
+
+
+def attender_pdf(data: TermData, name: str, view: dict) -> bytes:
+    rows, breaks, last = [], [], None
+    for x in view["attend"]:
+        k = (x["date"], x["start"])
+        if k != last:
+            breaks.append(len(rows))
+        rows.append([x["date_text"] if k != last else "", x["time_text"] if k != last else "", x["room_name"], ", ".join(x["classes"]), x["attender_name"] or "to be named", x["phone"], ""])
+        last = k
+    return _list_pdf(data, f"{name} - distribution of question papers", ["Date", "Papers at", "Hall", "Class", "Attender in charge", "Phone", "Signature"], rows, [18, 20, 18, 24, 42, 26, 26], "", tuple(breaks[1:]))

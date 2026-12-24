@@ -126,6 +126,23 @@ def read_action_token(token: str) -> Optional[dict]:
     return d if isinstance(d, dict) and {"a", "u", "r", "k"} <= set(d) and d["k"] in ("approve", "reject") else None
 
 
+def _cover_ser() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(auth.secret_key(), salt="tt-cover-mail")
+
+
+def cover_token(ids: list[int], teacher_key: str) -> str:
+    """Lets one colleague answer these class requests from the mail."""
+    return _cover_ser().dumps({"c": ids, "t": teacher_key})
+
+
+def read_cover_token(token: str) -> Optional[dict]:
+    try:
+        d = _cover_ser().loads(token, max_age=TOKEN_AGE)
+    except (BadSignature, SignatureExpired):
+        return None
+    return d if isinstance(d, dict) and {"c", "t"} <= set(d) else None
+
+
 def link(cfg: MailConfig, path: str) -> str:
     return f"{cfg.public_url}{path}" if cfg.public_url else ""
 

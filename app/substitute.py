@@ -164,6 +164,12 @@ class Engine:
                 for t in ([r["staff"]] if r.get("staff") else []) + list(r.get("invig") or []):
                     self.exam_iv[(t, r["date"])].append((a, b))
                 self.exam_rows.append((tst, r))
+            for b in tst["view"].get("squad") or []:  # the examination squad: a duty for the half day, without a hall and without suspending classes
+                a, e = hm(b["start"]), hm(b["end"])
+                for t in b["members"]:
+                    self.exam_iv[(t, b["date"])].append((a, e))
+                self.exam_rows.append((tst, {"key": f"squad|{b['key']}", "date": b["date"], "start": b["start"], "end": b["end"], "staff": None, "invig": list(b["members"]),
+                                             "subject": "Squad duty", "class": "All halls", "rooms": [], "room_names": [], "section": "", "sem": "", "squad": True}))
 
     # ------------------------------------------------------------------ small helpers
 
@@ -239,11 +245,11 @@ class Engine:
                 a, b = hm(r["start"]), hm(r["end"])
                 if half == "FN" and a >= self.lunch_end or half == "AN" and a < self.lunch_end:
                     continue
-                role = "Concerned staff" if r.get("staff") == teacher_id else "Invigilator"
+                role = "Squad member" if r.get("squad") else "Concerned staff" if r.get("staff") == teacher_id else "Invigilator"
                 out.append(Slot(
                     date=iso, period=EXAM_PERIOD_BASE + a // 5, duration=1, kind="exam", start=a, end=b,
                     label=f"{tst['name']}: {r['subject']} ({role})", day=d.strftime("%a"), periods_text="Exam", time=f"{fmt_min(a)}–{fmt_min(b)}",
-                    sections_text=r["class"], rooms_text=", ".join(r.get("room_names") or []), sections=frozenset([r["section"]]),
+                    sections_text=r["class"], rooms_text=", ".join(r.get("room_names") or []), sections=frozenset([r["section"]] if r["section"] else []),
                     sems=frozenset([r["sem"]] if r.get("sem") else []), subject=self._subject_id(r), exclude=frozenset(tst["plan"].exclude)))
         out.sort(key=lambda s: (s.date, s.start, s.kind))
         return out

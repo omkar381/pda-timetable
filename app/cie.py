@@ -21,7 +21,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -37,6 +37,13 @@ DEFAULT_TIMES = {
     "mid": [("11:30", "12:45"), ("16:00", "17:15")],     # V-VI sem
     "late": [("12:00", "13:15"), ("15:15", "16:30")],    # VII-VIII sem
 }
+
+
+SEE_TIMES = [("09:30", "12:30"), ("14:00", "17:00")]  # semester end examination: three hours, one paper a day
+
+
+def see_times() -> list[dict]:
+    return [{"start": a, "end": b} for a, b in SEE_TIMES]
 
 
 def default_times(sem: str) -> list[dict]:
@@ -101,7 +108,14 @@ class RowPeople(_B):
     invig: list[str] = Field(default_factory=list)
 
 
+class Attender(_B):
+    id: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1, max_length=80)
+    phone: str = Field("", max_length=30)
+
+
 class TestPlan(_B):
+    kind: Literal["CIE", "SEE"] = "CIE"
     name: str = Field("1st IA Test", min_length=1, max_length=80)
     dates: list[str] = Field(default_factory=list)  # ISO yyyy-mm-dd
     semesters: list[str] = Field(default_factory=list)
@@ -110,6 +124,10 @@ class TestPlan(_B):
     max_per_day: int = Field(2, ge=1, le=6)
     slots: dict[str, list[int]] = Field(default_factory=dict)  # paper key -> [date index, session index]
     people: dict[str, RowPeople] = Field(default_factory=dict)  # "paper|section" -> people
+    squad_size: int = Field(0, ge=0, le=10)  # squad members for each half day with papers; 0 = no squad
+    squad: dict[str, list[str]] = Field(default_factory=dict)  # "yyyy-mm-dd|FN" or "...|AN" -> teacher ids
+    attenders: list[Attender] = Field(default_factory=list, max_length=60)  # office attenders who carry the papers to the halls
+    attend: dict[str, str] = Field(default_factory=dict)  # "yyyy-mm-dd|10:00|room id" -> attender id
 
     @field_validator("dates")
     @classmethod
@@ -416,12 +434,16 @@ def assign_people(data: TermData, plan: TestPlan, only: Optional[set[str]] = Non
                     day_duties[(t, d)] += 1
             else:
                 todo.append((iv, p, r, sec, key))
+    if only is not None:  # the squad keeps its half days
+        for b in squad_blocks(data, plan):
+            for t in plan.squad.get(b["key"], []):
+                busy_iv[t].append(b["iv"])
     todo.sort(key=lambda z: (z[0], z[3].name))
     pool = [t for t in data.teachers if t.id not in lab and t.id not in excluded]
     for iv, p, r, sec, key in todo:
         need = max(1, len(section_rooms(data, sec)))
         row = RowPeople()
-        for t in r.staff:
+        for t in (r.staff if plan.kind == "CIE" else ()):  # at an SEE the subject teacher does not sit in the hall
             if t in excluded or any(_overlap(iv, b) for b in busy_iv[t]) or _unavailable(away, busy, plan, t, iv):
                 continue
             row.staff = t
@@ -450,10 +472,106 @@ def assign_people(data: TermData, plan: TestPlan, only: Optional[set[str]] = Non
 
 def generate(data: TermData, plan: TestPlan, away=None, busy=None) -> tuple[TestPlan, list[str]]:
     slots, msgs = schedule(data, plan)
-    plan = plan.model_copy(update={"slots": slots, "people": {}})
+    plan = plan.model_copy(update={"slots": slots, "people": {}, "squad": {}, "attend": {}})
     if slots:
         plan.people = assign_people(data, plan, away=away, busy=busy)
+        complete_duties(data, plan, away=away, busy=busy)
     return plan, msgs
+
+
+# ------------------------------------------------------------------ squad and attenders
+
+
+def _placed(data: TermData, plan: TestPlan):
+    """(paper, row, section, date index, session index) of every paper that has a valid session."""
+    secs = {s.id: s for s in data.sections}
+    for p in papers(data, plan.semesters):
+        slot = plan.slots.get(p.key)
+        if slot is None or not (0 <= slot[0] < len(plan.dates) and 0 <= slot[1] < n_sessions(plan, p)):
+            continue
+        for r in p.rows:
+            yield p, r, secs[r.section], slot[0], slot[1]
+
+
+def squad_blocks(data: TermData, plan: TestPlan) -> list[dict]:
+    """The half days on which papers are written, from the first start to the last end."""
+    span: dict[tuple[int, str], list[int]] = {}
+    for _, _, sec, d, s in _placed(data, plan):
+        _, a, b = interval(plan, sec.semester, d, s)
+        k = (d, "FN" if a < LUNCH_MIN else "AN")
+        got = span.setdefault(k, [a, b])
+        got[0], got[1] = min(got[0], a), max(got[1], b)
+    return [{"key": f"{plan.dates[d]}|{half}", "date": plan.dates[d], "half": half, "start": f"{a // 60:02d}:{a % 60:02d}", "end": f"{b // 60:02d}:{b % 60:02d}", "iv": (d, a, b)}
+            for (d, half), (a, b) in sorted(span.items(), key=lambda kv: (kv[0][0], kv[1][0]))]
+
+
+def _hall_duties(data: TermData, plan: TestPlan) -> dict[str, list[tuple]]:
+    out: dict[str, list[tuple]] = defaultdict(list)
+    for p, r, sec, d, s in _placed(data, plan):
+        ppl = plan.people.get(f"{p.key}|{r.section}")
+        for t in (([ppl.staff] if ppl.staff else []) + ppl.invig) if ppl else ():
+            out[t].append(interval(plan, sec.semester, d, s))
+    return out
+
+
+SENIOR = {"professor": 0, "associate professor": 1}
+
+
+def squad_free(data: TermData, plan: TestPlan, block: dict, away=None, busy=None) -> list[str]:
+    """Who can be in the squad for this half day: no hall duty, no class, no leave, not marked away; senior and least used first."""
+    lab, halls = _lab_staff(data), _hall_duties(data, plan)
+    order = {b["key"]: b for b in squad_blocks(data, plan)}
+    count: dict[str, int] = defaultdict(int)
+    for k, ts in plan.squad.items():
+        if k in order and k != block["key"]:
+            for t in ts:
+                count[t] += 1
+    ok = [t for t in data.teachers if t.id not in lab and t.id not in plan.exclude and not any(_overlap(block["iv"], x) for x in halls.get(t.id, ()))
+          and not any(_overlap(block["iv"], order[k]["iv"]) for k, ts in plan.squad.items() if k in order and k != block["key"] and t.id in ts)
+          and not _unavailable(away, busy, plan, t.id, block["iv"])]
+    ok.sort(key=lambda t: (count[t.id], len(halls.get(t.id, ())), SENIOR.get(t.cadre.strip().lower(), 2), t.short or t.name))
+    return [t.id for t in ok]
+
+
+def halls_in_use(data: TermData, plan: TestPlan) -> dict[tuple[str, str], list[str]]:
+    """(date, start time) -> halls in the order of the room list"""
+    order = {r.id: i for i, r in enumerate(data.rooms)}
+    out: dict[tuple[str, str], set] = defaultdict(set)
+    for _, _, sec, d, s in _placed(data, plan):
+        out[(plan.dates[d], session_times(plan, sec.semester)[s].start)].update(section_rooms(data, sec))
+    return {k: sorted(v, key=lambda r: order.get(r, 999)) for k, v in sorted(out.items())}
+
+
+def complete_duties(data: TermData, plan: TestPlan, away=None, busy=None) -> None:
+    """Fill what is missing in the squad and the attenders' allocation; what is there and still possible stays as it is."""
+    blocks = squad_blocks(data, plan)
+    keys = {b["key"] for b in blocks}
+    plan.squad = {k: v for k, v in plan.squad.items() if k in keys} if plan.squad_size else {}
+    for b in blocks if plan.squad_size else ():
+        have = plan.squad.get(b["key"])
+        free = squad_free(data, plan, b, away, busy)
+        keep = [t for t in have or [] if t in free]
+        want = plan.squad_size if have is None else len(have)
+        plan.squad[b["key"]] = keep + [t for t in free if t not in keep][: max(0, want - len(keep))]
+    ids = [a.id for a in plan.attenders]
+    use = halls_in_use(data, plan)
+    valid = {f"{d}|{t}|{r}" for (d, t), rooms in use.items() for r in rooms}
+    plan.attend = {k: v for k, v in plan.attend.items() if k in valid and v in ids}
+    if not ids:
+        return
+    count = {i: 0 for i in ids}
+    for v in plan.attend.values():
+        count[v] += 1
+    for (d, t), rooms in use.items():
+        todo = [r for r in rooms if f"{d}|{t}|{r}" not in plan.attend]
+        if not todo:
+            continue
+        # neighbouring halls go to the same attender; the least used attenders first
+        people = sorted(ids, key=lambda i: (count[i], ids.index(i)))[: len(todo)]
+        for i, part in zip(people, split_usns(todo, len(people))):
+            for r in part:
+                plan.attend[f"{d}|{t}|{r}"] = i
+                count[i] += 1
 
 
 # ------------------------------------------------------------------ rows, checks
@@ -565,13 +683,59 @@ def build(data: TermData, plan: TestPlan, holidays=()) -> dict:
         for x in r["rooms"]:
             if x in rooms and rooms[x].capacity < per_room:
                 issue("warning", f"{rooms[x].name} seats {rooms[x].capacity} but {r['class']} puts {per_room} students in it.", [r["key"]])
+    # attenders who bring the papers
+    att = {a.id: a for a in plan.attenders}
+    halls = halls_in_use(data, plan)
+    attend = []
+    for (d_, t_), rms in halls.items():
+        for x in rms:
+            a_ = att.get(plan.attend.get(f"{d_}|{t_}|{x}", ""))
+            attend.append({"key": f"{d_}|{t_}|{x}", "date": d_, "date_text": fmt_date(d_), "start": t_, "time_text": fmt_time(t_), "room": x, "room_name": rooms[x].name if x in rooms else "?",
+                           "classes": sorted({r["class"] for r in placed if r["date"] == d_ and r["start"] == t_ and x in r["rooms"]}),
+                           "attender": a_.id if a_ else None, "attender_name": a_.name if a_ else "", "phone": a_.phone if a_ else ""})
+    if att:
+        gone = [x for x in attend if not x["attender"]]
+        if gone:
+            issue("warning", f"{len(gone)} hall(s) have no attender: " + ", ".join(f"{x['room_name']} on {x['date_text']} {x['time_text']}" for x in gone[:4]) + (" ..." if len(gone) > 4 else "") + ".")
+
+    def attender_of(r):
+        out = []
+        for x in r["rooms"]:
+            a_ = att.get(plan.attend.get(f"{r['date']}|{r['start']}|{x}", ""))
+            if a_ and not any(o["name"] == a_.name for o in out):
+                out.append({"name": a_.name, "phone": a_.phone})
+        return out
+
+    # squad
+    squad = []
+    if plan.squad_size:
+        halls_of = _hall_duties(data, plan)
+        for b in squad_blocks(data, plan):
+            mem = [t for t in plan.squad.get(b["key"], []) if t in tch]
+            txt = f"{fmt_date(b['date'])} {'forenoon' if b['half'] == 'FN' else 'afternoon'}"
+            if len(mem) < len(plan.squad.get(b["key"], [])):
+                issue("error", f"The squad of {txt} has someone who is no longer in the faculty list. Choose the members again.")
+            if len(mem) < plan.squad_size:
+                issue("warning", f"The squad of {txt} has {len(mem)} of {plan.squad_size} members. Nobody else may be free; reduce the size or change the hall duties.")
+            for t in mem:
+                if any(_overlap(b["iv"], x) for x in halls_of.get(t, ())):
+                    issue("error", f"{tname(t)} is in the squad of {txt} and also has a hall duty at that time.")
+                if t in plan.exclude:
+                    issue("warning", f"{tname(t)} is marked away but is in the squad of {txt}.")
+                if t in lab:
+                    issue("error", f"{tname(t)} is lab staff and cannot be in the squad ({txt}).")
+            squad.append({**{k: b[k] for k in ("key", "date", "half", "start", "end")}, "date_text": fmt_date(b["date"]), "weekday": date.fromisoformat(b["date"]).strftime("%A"),
+                          "time_text": f"{fmt_time(b['start'])} to {fmt_time(b['end'])}", "members": mem, "names": [tname(t) for t in mem], "need": plan.squad_size})
     # duties
     duties = defaultdict(list)
+    for b in squad:
+        for t in b["members"]:
+            duties[t].append({"key": f"squad|{b['key']}", "role": "Squad member", "date": b["date"], "date_text": b["date_text"], "time_text": b["time_text"], "class": "All halls", "subject": "", "rooms": [], "attenders": []})
     for r in placed:
         if r["staff"]:
-            duties[r["staff"]].append({"key": r["key"], "role": "Concerned staff", "date": r["date"], "date_text": r["date_text"], "time_text": r["time_text"], "class": r["class"], "subject": r["subject"], "rooms": r["room_names"]})
+            duties[r["staff"]].append({"key": r["key"], "role": "Concerned staff", "date": r["date"], "date_text": r["date_text"], "time_text": r["time_text"], "class": r["class"], "subject": r["subject"], "rooms": r["room_names"], "attenders": attender_of(r)})
         for t in r["invig"]:
-            duties[t].append({"key": r["key"], "role": "Invigilator", "date": r["date"], "date_text": r["date_text"], "time_text": r["time_text"], "class": r["class"], "subject": r["subject"], "rooms": r["room_names"]})
+            duties[t].append({"key": r["key"], "role": "Invigilator", "date": r["date"], "date_text": r["date_text"], "time_text": r["time_text"], "class": r["class"], "subject": r["subject"], "rooms": r["room_names"], "attenders": attender_of(r)})
     duty_list = sorted(
         ({"teacher": t, "name": tname(t), "count": len(v), "invig": sum(1 for x in v if x["role"] == "Invigilator"), "items": sorted(v, key=lambda z: (z["date"], z["time_text"]))} for t, v in duties.items()),
         key=lambda z: (-z["count"], z["name"]),
@@ -591,6 +755,8 @@ def build(data: TermData, plan: TestPlan, holidays=()) -> dict:
         "issues": issues,
         "counts": {"error": sum(1 for i in issues if i["severity"] == "error"), "warning": sum(1 for i in issues if i["severity"] == "warning")},
         "duties": duty_list,
+        "squad": squad,
+        "attend": attend,
         "sessions": sessions,
         "dates": [{"iso": d, "text": fmt_date(d), "weekday": date.fromisoformat(d).strftime("%A")} for d in plan.dates],
     }

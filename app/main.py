@@ -6,7 +6,7 @@ import os
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -14,8 +14,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, cie, jobs, leave, search, store
+from . import analysis, auth, cie, jobs, leave, search, store
 from . import backup as cloud_backup
+from . import seating
 from .checker import (
     Flat,
     check_data,
@@ -80,13 +81,14 @@ def warm_up() -> None:
     except Exception:
         pass
 
-VERSION = "2.7.0"
+VERSION = "2.8.0"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
 cloud_backup.restore(store.DATA_DIR)  # no permanent disk (Render free plan): bring back the saved copy first
 store.init()
 leave.init()
+seating.init()
 _msg = auth.ensure_accounts()
 if _msg:
     print(_msg, flush=True)
@@ -1247,6 +1249,55 @@ def free_teachers(ttid: int, day: int, period: int, _: dict = Depends(current_us
     return {"free": out}
 
 
+# ---- analysis: by hour, by class, by day, by subject, fair hours, free rooms
+
+
+@app.get("/api/timetables/{ttid}/analysis")
+def tt_analysis(ttid: int, _: dict = Depends(current_user)):
+    tt = load_tt(ttid)
+    term, data = load_term(tt["term_id"])
+    flats, _, _ = tt_flats(data, tt)
+    return {"timetable": {"id": tt["id"], "name": tt["name"], "status": tt["status"]}, **analysis.report(data, flats)}
+
+
+@app.get("/api/timetables/{ttid}/analysis.xlsx")
+def tt_analysis_xlsx(ttid: int, _: dict = Depends(current_user)):
+    tt = load_tt(ttid)
+    term, data = load_term(tt["term_id"])
+    flats, _, _ = tt_flats(data, tt)
+    from .analysis_xlsx import workbook
+
+    return _xlsx(workbook(data, analysis.report(data, flats), tt["name"]), f"{_safe_name('Analysis ' + tt['name'])}.xlsx")
+
+
+@app.get("/api/terms/{tid}/free-rooms")
+def free_rooms(tid: int, date: str, start: str, end: str, _: dict = Depends(current_user)):
+    """Halls and laboratories that are free on a date between two times (24 h)."""
+    import datetime as _dt
+
+    from .substitute import Engine
+
+    term, data = load_term(tid)
+    try:
+        d = _dt.date.fromisoformat(date)
+        a, b = cie._minutes(start), cie._minutes(end)
+    except ValueError as e:
+        raise HTTPException(400, f"Check the date and the times: {e}")
+    if b <= a:
+        raise HTTPException(400, "The end time must be after the start time.")
+    if not data.settings.periods or not data.rooms:
+        raise HTTPException(400, "Enter the periods and the rooms of this term first.")
+    pick = _pick_timetable(tid)
+    flats = tt_flats(data, load_tt(pick["id"]))[0] if pick else []
+    tests = []
+    for t in store.list_tests(tid):
+        plan = cie.TestPlan.model_validate(t["plan"])
+        tests.append({"id": t["id"], "name": t["name"], "plan": plan, "view": cie.build(data, plan)})
+    off = leave.is_off_day(d, leave.get_settings(), leave.holidays_between(d, d))
+    res = analysis.free_rooms(Engine(data, flats, tests), d, a, b, off)
+    return {**res, "timetable": {"id": pick["id"], "name": pick["name"], "status": pick["status"]} if pick else None}
+
+
 # ---- export / publish
 
 
@@ -1540,6 +1591,8 @@ class TestIn(BaseModel):
     times: dict[str, list[dict]] = Field(default_factory=dict)
     exclude: list[str] = Field(default_factory=list)
     max_per_day: int = Field(2, ge=1, le=6)
+    kind: Literal["CIE", "SEE"] = "CIE"
+    squad_size: int = Field(0, ge=0, le=10)
 
 
 def _plan_from(body: TestIn, data: TermData, keep: Optional[cie.TestPlan] = None) -> cie.TestPlan:
@@ -1550,9 +1603,10 @@ def _plan_from(body: TestIn, data: TermData, keep: Optional[cie.TestPlan] = None
         raise HTTPException(400, "Add the test dates.")
     tids = {t.id for t in data.teachers}
     try:
-        return cie.TestPlan(name=body.name, dates=body.dates, semesters=sems,
-                            times={s: body.times.get(s) or cie.default_times(s) for s in sems},
-                            exclude=[t for t in body.exclude if t in tids], max_per_day=body.max_per_day)
+        return cie.TestPlan(name=body.name, dates=body.dates, semesters=sems, kind=body.kind,
+                            times={s: body.times.get(s) or (cie.see_times() if body.kind == "SEE" else cie.default_times(s)) for s in sems},
+                            exclude=[t for t in body.exclude if t in tids], max_per_day=body.max_per_day, squad_size=body.squad_size,
+                            attenders=keep.attenders if keep else [])
     except ValidationError as e:
         raise HTTPException(400, "; ".join(str(x.get("msg", "")).replace("Value error, ", "") for x in e.errors()))
 
@@ -1585,7 +1639,7 @@ def list_tests(tid: int, _: dict = Depends(current_user)):
         p = r["plan"]
         out.append({"id": r["id"], "name": r["name"], "semesters": p.get("semesters", []), "dates": p.get("dates", []), "updated_at": r["updated_at"]})
     sems = cie.semesters_of(data)
-    return {"tests": out, "semesters": sems, "default_times": {s: cie.default_times(s) for s in sems},
+    return {"tests": out, "semesters": sems, "default_times": {s: cie.default_times(s) for s in sems}, "see_times": cie.see_times(),
             "teachers": [{"id": t.id, "name": t.name, "lab": t.cadre.strip().lower() in cie.LAB_CADRES} for t in data.teachers]}
 
 
@@ -1593,6 +1647,9 @@ def list_tests(tid: int, _: dict = Depends(current_user)):
 def create_test(tid: int, body: TestIn, user: dict = Depends(need("editor"))):
     _, data = load_term(tid)
     p0 = _plan_from(body, data)
+    last = next((x for x in store.list_tests(tid) if x["plan"].get("attenders")), None)
+    if last:  # the same office attenders as in the last examination of this term
+        p0.attenders = cie.TestPlan.model_validate(last["plan"]).attenders
     away, busy = _exam_context(tid, data, p0.semesters)
     plan, msgs = cie.generate(data, p0, away=away, busy=busy)
     test_id = store.create_test(tid, plan.name, plan.model_dump())
@@ -1616,13 +1673,14 @@ class TestSaveIn(TestIn):
 @app.put("/api/tests/{test_id}")
 def save_test(test_id: int, body: TestSaveIn, user: dict = Depends(need("editor"))):
     row, data, old = load_test(test_id)
-    plan = _plan_from(body, data)
+    plan = _plan_from(body, data, old)
     msgs: list[str] = []
+    away, busy = _exam_context(row["term_id"], data, plan.semesters)
     if body.regenerate:
-        away, busy = _exam_context(row["term_id"], data, plan.semesters)
         plan, msgs = cie.generate(data, plan, away=away, busy=busy)
     else:
-        plan.slots, plan.people = old.slots, old.people
+        plan.slots, plan.people, plan.squad, plan.attend = old.slots, old.people, old.squad, old.attend
+        cie.complete_duties(data, plan, away=away, busy=busy)
     rev = store.save_test(test_id, body.revision, plan.name, plan.model_dump())
     store.audit(user["username"], "test_changed", {"test": test_id, "regenerated": body.regenerate})
     reconcile(row["term_id"], user["username"])
@@ -1647,6 +1705,7 @@ def move_paper(test_id: int, body: TestMoveIn, user: dict = Depends(need("editor
     plan.slots[body.paper] = [d, s]
     away, busy = _exam_context(row["term_id"], data, plan.semesters)
     plan.people = cie.assign_people(data, plan, only={body.paper}, away=away, busy=busy)
+    cie.complete_duties(data, plan, away=away, busy=busy)
     store.save_test(test_id, body.revision, plan.name, plan.model_dump())
     store.audit(user["username"], "test_paper_moved", {"test": test_id, "paper": body.paper, "slot": body.slot})
     reconcile(row["term_id"], user["username"])
@@ -1687,6 +1746,124 @@ def set_people(test_id: int, body: TestPeopleIn, user: dict = Depends(need("edit
     return _test_view(row, data, plan)
 
 
+class SquadIn(BaseModel):
+    revision: int
+    key: str
+    members: list[str] = Field(default_factory=list, max_length=20)
+
+
+@app.get("/api/tests/{test_id}/squad-free")
+def squad_free(test_id: int, key: str, _: dict = Depends(need("editor"))):
+    """Faculty who can be in the squad on this half day (best first)."""
+    row, data, plan = load_test(test_id)
+    b = next((x for x in cie.squad_blocks(data, plan) if x["key"] == key), None)
+    if not b:
+        raise HTTPException(404, "No papers are written on that half day.")
+    away, busy = _exam_context(row["term_id"], data, plan.semesters)
+    return {"free": cie.squad_free(data, plan, b, away, busy)}
+
+
+@app.post("/api/tests/{test_id}/squad")
+def set_squad(test_id: int, body: SquadIn, user: dict = Depends(need("editor"))):
+    row, data, plan = load_test(test_id)
+    b = next((x for x in cie.squad_blocks(data, plan) if x["key"] == body.key), None)
+    if not b or not plan.squad_size:
+        raise HTTPException(400, "There is no squad on that half day.")
+    away, busy = _exam_context(row["term_id"], data, plan.semesters)
+    free = cie.squad_free(data, plan, b, away, busy)
+    names = {t.id: t.name for t in data.teachers}
+    for t in body.members:
+        if t not in names:
+            raise HTTPException(400, "Unknown faculty member.")
+        if t not in free:
+            raise HTTPException(409, f"{names[t]} is not free on that half day (hall duty, class, leave or marked away). Choose another person.")
+    plan.squad[body.key] = list(dict.fromkeys(body.members))
+    store.save_test(test_id, body.revision, plan.name, plan.model_dump())
+    store.audit(user["username"], "test_squad_changed", {"test": test_id, "key": body.key})
+    reconcile(row["term_id"], user["username"])
+    row, data, plan = load_test(test_id)
+    return _test_view(row, data, plan)
+
+
+class AttendersIn(BaseModel):
+    revision: int
+    attenders: list[cie.Attender] = Field(default_factory=list, max_length=60)
+    again: bool = False  # share all halls out again
+
+
+@app.put("/api/tests/{test_id}/attenders")
+def set_attenders(test_id: int, body: AttendersIn, user: dict = Depends(need("editor"))):
+    row, data, plan = load_test(test_id)
+    ids = [a.id for a in body.attenders]
+    names = [a.name.lower() for a in body.attenders]
+    if len(set(ids)) != len(ids) or len(set(names)) != len(names):
+        raise HTTPException(400, "The same attender is in the list twice. Add an initial or the staff number to tell two people apart.")
+    plan.attenders = body.attenders
+    if body.again:
+        plan.attend = {}
+    cie.complete_duties(data, plan, *_exam_context(row["term_id"], data, plan.semesters))
+    store.save_test(test_id, body.revision, plan.name, plan.model_dump())
+    store.audit(user["username"], "test_attenders_changed", {"test": test_id, "attenders": len(ids)})
+    row, data, plan = load_test(test_id)
+    return _test_view(row, data, plan)
+
+
+class AttendIn(BaseModel):
+    revision: int
+    key: str
+    attender: str
+
+
+@app.post("/api/tests/{test_id}/attend")
+def set_attend(test_id: int, body: AttendIn, user: dict = Depends(need("editor"))):
+    row, data, plan = load_test(test_id)
+    if body.attender not in {a.id for a in plan.attenders}:
+        raise HTTPException(400, "Unknown attender.")
+    if body.key not in {x["key"] for x in cie.build(data, plan)["attend"]}:
+        raise HTTPException(400, "That hall is not used in that session.")
+    plan.attend[body.key] = body.attender
+    store.save_test(test_id, body.revision, plan.name, plan.model_dump())
+    store.audit(user["username"], "test_attender_set", {"test": test_id, "key": body.key})
+    row, data, plan = load_test(test_id)
+    return _test_view(row, data, plan)
+
+
+@app.post("/api/tests/{test_id}/notify")
+def notify_duties(test_id: int, user: dict = Depends(need("editor"))):
+    """Tell every faculty member their duties of this examination (in the app and by e-mail), with the attender of each hall."""
+    row, data, plan = load_test(test_id)
+    view = cie.build(data, plan, holidays={h["date"] for h in leave.list_holidays()})
+    if view["counts"]["error"]:
+        raise HTTPException(409, "Fix the errors in the check first; otherwise faculty would get wrong duties.")
+    keys = {t.id: (t.short or t.name).strip() for t in data.teachers}
+    told, no_login = 0, []
+    for d in view["duties"]:
+        key = keys.get(d["teacher"])
+        lines = [f"{x['date_text']}, {x['time_text']}: {x['role']}" + (f", {x['class']} {x['subject']}".rstrip() if x["rooms"] else "") + (f", hall {' & '.join(x['rooms'])}" if x["rooms"] else "")
+                 + (f". Attender: {', '.join(a['name'] + (' (' + a['phone'] + ')' if a['phone'] else '') for a in x['attenders'])}" if x["attenders"] else "") for x in d["items"]]
+        ids = leave.teacher_user_ids(key)
+        if not ids:
+            no_login.append(d["name"])
+        leave.notify(ids, f"{plan.name}: your {d['count']} duty(ies)", "; ".join(lines), "#/")
+        _leave_router.mail_teacher(key, f"{plan.name}: your examination duties", f"Your duties for {plan.name}", lines, [], None, "exam")
+        told += bool(ids)
+    store.audit(user["username"], "test_duties_sent", {"test": test_id, "faculty": told})
+    return {"told": told, "no_login": no_login}
+
+
+@app.get("/api/tests/{test_id}/duty.pdf")
+def duty_pdf(test_id: int, kind: Literal["squad", "attenders"] = "squad", _: dict = Depends(current_user)):
+    row, data, plan = load_test(test_id)
+    view = cie.build(data, plan)
+    if kind == "squad" and not view["squad"]:
+        raise HTTPException(400, "This examination has no squad. Set the squad size first.")
+    if kind == "attenders" and not plan.attenders:
+        raise HTTPException(400, "Enter the attenders first.")
+    f = cie_export.squad_pdf if kind == "squad" else cie_export.attender_pdf
+    name = _safe_name(f"{plan.name} {'squad' if kind == 'squad' else 'attenders'}")
+    return Response(f(data, plan.name, view), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
+
+
 @app.delete("/api/tests/{test_id}")
 def delete_test(test_id: int, user: dict = Depends(need("editor"))):
     row, _, _ = load_test(test_id)
@@ -1706,7 +1883,87 @@ def test_pdf_export(test_id: int, _: dict = Depends(current_user)):
 @app.get("/api/tests/{test_id}/export.xlsx")
 def test_xlsx_export(test_id: int, _: dict = Depends(current_user)):
     row, data, plan = load_test(test_id)
-    return _xlsx(cie_export.test_xlsx(data, plan.name, data.settings.term_label, cie.build(data, plan)), plan.name)
+    return _xlsx(cie_export.test_xlsx(data, plan.name, data.settings.term_label, cie.build(data, plan)), f"{_safe_name(plan.name)}.xlsx")
+
+
+# ------------------------------------------------------------------ seating and table stickers
+
+
+def load_seating(sid: int) -> tuple[dict, TermData, seating.SeatPlan]:
+    row = seating.get(sid)
+    if not row:
+        raise HTTPException(404, "Seating plan not found.")
+    _, data = load_term(row["term_id"])
+    return row, data, seating.SeatPlan.model_validate(row["plan"])
+
+
+def _seat(fn):
+    try:
+        return fn()
+    except seating.SeatingError as e:
+        raise HTTPException(400, str(e))
+
+
+def _seating_view(sid: int) -> dict:
+    row, _, plan = load_seating(sid)
+    return {"id": row["id"], "term_id": row["term_id"], "revision": row["revision"], "plan": plan.model_dump(), "result": _seat(lambda: seating.seat(plan))}
+
+
+@app.get("/api/terms/{tid}/seatings")
+def list_seatings(tid: int, _: dict = Depends(current_user)):
+    load_term(tid)
+    return [{"id": r["id"], "title": r["title"], "kind": r["plan"].get("kind"), "date": r["plan"].get("date"), "session": r["plan"].get("session"), "classes": [g["name"] for g in r["plan"]["groups"]],
+             "halls": [x["name"] for x in r["plan"]["halls"]], "updated_at": r["updated_at"]} for r in seating.rows(tid)]
+
+
+@app.post("/api/terms/{tid}/seatings")
+def create_seating(tid: int, body: seating.SeatPlan, user: dict = Depends(need("editor"))):
+    load_term(tid)
+    _seat(lambda: seating.seat(body))
+    sid = seating.create(tid, body)
+    store.audit(user["username"], "seating_created", {"term": tid, "seating": sid, "title": body.title})
+    return _seating_view(sid)
+
+
+@app.get("/api/seatings/{sid}")
+def get_seating(sid: int, _: dict = Depends(current_user)):
+    return _seating_view(sid)
+
+
+@app.put("/api/seatings/{sid}")
+def save_seating(sid: int, revision: int, body: seating.SeatPlan, user: dict = Depends(need("editor"))):
+    load_seating(sid)
+    _seat(lambda: seating.seat(body))
+    seating.save(sid, revision, body)
+    store.audit(user["username"], "seating_changed", {"seating": sid})
+    return _seating_view(sid)
+
+
+@app.delete("/api/seatings/{sid}")
+def delete_seating(sid: int, user: dict = Depends(need("editor"))):
+    row, _, _ = load_seating(sid)
+    seating.delete(sid)
+    store.audit(user["username"], "seating_deleted", {"seating": sid, "title": row["title"]})
+    return {"ok": True}
+
+
+@app.get("/api/seatings/{sid}/stickers.pdf")
+def seating_stickers(sid: int, layout: Literal["24", "14", "40"] = "24", hall: str = "", _: dict = Depends(current_user)):
+    _r, data, plan = load_seating(sid)
+    pdf = _seat(lambda: seating.stickers_pdf(data, plan, layout, hall))
+    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{_safe_name("Stickers " + plan.title + " " + hall)}.pdf"'})
+
+
+@app.get("/api/seatings/{sid}/charts.pdf")
+def seating_charts(sid: int, _: dict = Depends(current_user)):
+    _r, data, plan = load_seating(sid)
+    return Response(_seat(lambda: seating.charts_pdf(data, plan)), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{_safe_name("Seating " + plan.title)}.pdf"'})
+
+
+@app.get("/api/seatings/{sid}/list.xlsx")
+def seating_xlsx(sid: int, _: dict = Depends(current_user)):
+    _r, _d, plan = load_seating(sid)
+    return _xlsx(_seat(lambda: seating.workbook(plan)), f"{_safe_name('Seating ' + plan.title)}.xlsx")
 
 
 # ------------------------------------------------------------------ search

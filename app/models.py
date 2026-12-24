@@ -59,6 +59,7 @@ class Weights(_Base):
     morning: int = Field(1, ge=0, le=100)  # fill morning periods first, like the college timetable
     teacher_consecutive: int = Field(2, ge=0, le=100)
     teacher_avoid: int = Field(3, ge=0, le=100)
+    hour_spread: int = Field(3, ge=0, le=100)  # share the hours fairly: no teacher always in the same period
     home_room: int = Field(1, ge=0, le=100)
     change: int = Field(50, ge=1, le=1000)
 

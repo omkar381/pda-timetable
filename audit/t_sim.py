@@ -127,12 +127,15 @@ def test_SIM1_monday_morning_departmental_crisis():
 
     def three_unavailable():
         d = w.term_data()
+        di = next(k for k, n in enumerate(d.settings.days) if n[:3].lower() == date.strftime("%a").lower())
+        teaching = {(w.key(t), q) for x in expand(d, w.entries())[0] if x["day"] == di for part in x["parts"] for t in part["teachers"] for q in range(x["p0"], x["p0"] + x["dur"])}
         chosen = {}
         for i in ids.values():
             for r in w.subs(i):
-                if r["substitute_key"] and r["substitute_key"] not in chosen and r["period"] < 100:
+                # a substitute can be free only because the examination suspended the own class; making that period unavailable
+                # would break the approved timetable itself (the system then rightly refuses to make it final again)
+                if r["substitute_key"] and r["substitute_key"] not in chosen and r["period"] < 100 and (r["substitute_key"], r["period"]) not in teaching:
                     chosen[r["substitute_key"]] = r["period"]
-        di = next(k for k, n in enumerate(d.settings.days) if n[:3].lower() == date.strftime("%a").lower())
         for t in d.teachers:
             k = (t.short or t.name)
             if k in list(chosen)[:3]:
@@ -142,8 +145,8 @@ def test_SIM1_monday_morning_departmental_crisis():
     s.step("re-run allotment after unavailability", allot_all)
 
     def manual():
-        i = ids[tids[0]]
-        r0 = [r for r in w.subs(i) if r["period"] < 100][0]
+        # the first of the absent teachers who has a class that day (examinations suspend some classes)
+        i, r0 = next((i, r) for i in ids.values() for r in w.subs(i) if r["period"] < 100)
         w.su.post(f"/api/leave/apps/{i}/substitute", json={"date": r0["date"], "period": r0["period"], "key": None}, headers=H)
     s.step("manual modification of an arrangement", manual)
     s.step("cancel one approved leave", lambda: w.decide(ids[tids[1]], "cancel", comment="leave cancelled by the HOD"))
