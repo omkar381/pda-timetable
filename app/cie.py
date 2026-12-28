@@ -730,14 +730,14 @@ def build(data: TermData, plan: TestPlan, holidays=()) -> dict:
     duties = defaultdict(list)
     for b in squad:
         for t in b["members"]:
-            duties[t].append({"key": f"squad|{b['key']}", "role": "Squad member", "date": b["date"], "date_text": b["date_text"], "time_text": b["time_text"], "class": "All halls", "subject": "", "rooms": [], "attenders": []})
+            duties[t].append({"key": f"squad|{b['key']}", "role": "Squad member", "date": b["date"], "date_text": b["date_text"], "start": b["start"], "time_text": b["time_text"], "class": "All halls", "subject": "", "rooms": [], "attenders": []})
     for r in placed:
         if r["staff"]:
-            duties[r["staff"]].append({"key": r["key"], "role": "Concerned staff", "date": r["date"], "date_text": r["date_text"], "time_text": r["time_text"], "class": r["class"], "subject": r["subject"], "rooms": r["room_names"], "attenders": attender_of(r)})
+            duties[r["staff"]].append({"key": r["key"], "role": "Concerned staff", "date": r["date"], "date_text": r["date_text"], "start": r["start"], "time_text": r["time_text"], "class": r["class"], "subject": r["subject"], "rooms": r["room_names"], "attenders": attender_of(r)})
         for t in r["invig"]:
-            duties[t].append({"key": r["key"], "role": "Invigilator", "date": r["date"], "date_text": r["date_text"], "time_text": r["time_text"], "class": r["class"], "subject": r["subject"], "rooms": r["room_names"], "attenders": attender_of(r)})
+            duties[t].append({"key": r["key"], "role": "Invigilator", "date": r["date"], "date_text": r["date_text"], "start": r["start"], "time_text": r["time_text"], "class": r["class"], "subject": r["subject"], "rooms": r["room_names"], "attenders": attender_of(r)})
     duty_list = sorted(
-        ({"teacher": t, "name": tname(t), "count": len(v), "invig": sum(1 for x in v if x["role"] == "Invigilator"), "items": sorted(v, key=lambda z: (z["date"], z["time_text"]))} for t, v in duties.items()),
+        ({"teacher": t, "name": tname(t), "count": len(v), "invig": sum(1 for x in v if x["role"] == "Invigilator"), "items": sorted(v, key=lambda z: (z["date"], _minutes(z["start"])))} for t, v in duties.items()),
         key=lambda z: (-z["count"], z["name"]),
     )
     for r in rows:

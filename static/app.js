@@ -2168,7 +2168,7 @@ async function viewMy() {
   NAV = "my";
   renderSide();
   setCrumbs([{ label: "My timetable" }]);
-  const r = await api("GET", "/api/my");
+  const [r, leave] = await Promise.all([api("GET", "/api/my"), LV.mine()]);
   if (!r.teacher) {
     $main.replaceChildren(pageHead("My timetable", null), callout(r.message || "Nothing to show yet."));
     return;
@@ -2176,11 +2176,14 @@ async function viewMy() {
   const st = r.settings;
   const nm = { section: r.names.section, teacher: r.names.teacher, teacherFull: r.names.teacher, room: r.names.room, subject: r.names.subject };
   const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const todayISO = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const wd = now.toLocaleDateString("en-US", { weekday: "short" }).toLowerCase();
   const di = st.days.findIndex((d) => d.toLowerCase().startsWith(wd.slice(0, 3)));
-  const mins = now.getHours() * 60 + now.getMinutes();
+  const minuteNow = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
   /** The classes of one day, in order; for today each one also tells whether it is over, going on or next. */
-  const dayList = (day, live) => {
+  const dayItems = (day, live) => {
+    const mins = minuteNow();
     const seen = new Set();
     let nextMarked = false;
     const rows = [];
@@ -2196,22 +2199,47 @@ async function viewMy() {
         else if (mins >= a) state = "now";
         else if (!nextMarked) { state = "next"; nextMarked = true; }
       }
-      const where = [f.sections.map((x) => r.names.section[x] || "?").join(", "), f.rooms.filter(Boolean).map((x) => r.names.room[x] || "?").join(", ")].filter(Boolean).join(" · ");
-      rows.push(h("div", { class: "fac-row" + (state ? " " + state : "") },
-        h("div", { class: "when" }, h("b", null, `${p0?.start || ""}–${p1?.end || ""}`), h("span", null, `Period ${p0?.label}${f.duration > 1 ? "–" + p1?.label : ""}`)),
-        h("div", { class: "what" }, h("b", null, f.label), where ? h("span", null, where) : null),
-        state === "now" ? badge("Now", "ok", true) : state === "next" ? badge("Next", "info", true) : state === "done" ? badge("Over", "neutral") : null));
+      rows.push({ f, p0, p1, a, b, state, section: f.sections.map((x) => r.names.section[x] || "?").join(", "), room: f.rooms.filter(Boolean).map((x) => r.names.room[x] || "?").join(", ") });
     }
     return rows;
   };
-  const todayRows = di < 0 ? [] : dayList(di, true);
+  const dayList = (items) => items.map(({ f, p0, p1, state, section, room }) => h("div", { class: "fac-row" + (state ? " " + state : "") },
+    h("div", { class: "when" }, h("b", null, `${p0?.start || ""}–${p1?.end || ""}`), h("span", null, `Period ${p0?.label}${f.duration > 1 ? "–" + p1?.label : ""}`)),
+    h("div", { class: "what" }, h("b", null, f.label), h("span", null, [section, room].filter(Boolean).join(" · "))),
+    state === "now" ? badge("Now", "ok", true) : state === "next" ? badge("Next", "info", true) : state === "done" ? badge("Over", "neutral") : null));
+
+  /** The college day drawn to scale, from the first bell to the last: own classes in their place, a gold line at the present time. */
+  const t0 = periodMinutes(st.periods[0]?.start), t1 = periodMinutes(st.periods[st.periods.length - 1]?.end);
+  const dayBand = (items) => {
+    const at = (m) => `${((m - t0) / (t1 - t0)) * 100}%`, wide = (m) => `${(m / (t1 - t0)) * 100}%`;
+    const mins = minuteNow();
+    return h("div", { class: "band", "aria-hidden": "true" },
+      st.periods.map((q) => { const a = periodMinutes(q.start), b = periodMinutes(q.end);
+        return h("div", { class: "slot", style: `left:${at(a)};width:${wide(b - a)}` }, h("b", null, q.label), h("span", null, `${q.start}–${q.end}`)); }),
+      items.map(({ f, a, b, state, section, room }) => h("div", { class: "cls " + state, style: `left:${at(a)};width:${wide(b - a)}` }, h("b", null, f.label), h("span", null, section), h("span", null, room))),
+      mins > t0 && mins < t1 ? h("div", { class: "line", style: `left:${at(mins)}` }) : null);
+  };
+  const place = (x) => `${x.f.label}${x.section ? `, ${x.section}` : ""}${x.room ? `, in ${x.room}` : ""}`;
+  const todayBox = h("section", { class: "today" });
+  const drawToday = () => {
+    const off = LV.dayOff(leave, todayISO);
+    const items = di < 0 || off ? [] : dayItems(di, true);
+    const cur = items.find((x) => x.state === "now"), next = items.find((x) => x.state === "next");
+    const say = off || (!r.timetable ? "The timetable is not approved yet." : !items.length ? "You have no classes today."
+      : cur ? `Now: ${place(cur)}, until ${cur.p1.end}` : next ? `Next: ${place(next)}, at ${next.p0.start}` : "Your classes are over for today.");
+    const then = cur && next ? `Then ${place(next)}, at ${next.p0.start}` : items.length ? `${items.length} class${items.length === 1 ? "" : "es"} today` : "";
+    todayBox.replaceChildren(
+      h("div", { class: "head" }, h("div", { class: "date" }, now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })), h("h2", null, say), then ? h("p", null, then) : null),
+      items.length && t0 !== null && t1 > t0 && items.every((x) => x.a !== null && x.b !== null) ? dayBand(items) : "",
+      items.length ? h("div", { class: "today-list" }, dayList(items)) : "");
+  };
+  drawToday();
+  const tick = setInterval(() => (todayBox.isConnected ? drawToday() : clearInterval(tick)), 60000);
   const none = (ic, text) => h("div", { class: "fac-none" }, icon(ic, 18), text);
-  const pad = (n) => String(n).padStart(2, "0");
-  const todayISO = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const upcoming = r.duties.filter((d) => d.date >= todayISO);
   const past = r.duties.filter((d) => d.date < todayISO).reverse();
   const dutyRow = (d) => h("div", { class: "fac-row" + (d.date < todayISO ? " done" : "") },
-    h("div", { class: "when" }, h("b", null, d.date_text), h("span", null, d.time_text)),
+    h("div", { class: "when" }, h("b", null, new Date(d.date + "T00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" })), h("span", null, d.time_text)),
     h("div", { class: "what" }, h("b", null, [d.rooms.length ? `Hall ${d.rooms.join(" & ")}` : null, d.class, d.subject].filter(Boolean).join(" · ") || d.test), h("span", null, d.test),
       (d.attenders || []).map((a) => h("span", null, `Papers brought by ${a.name}`, a.phone ? [" · ", h("a", { href: `tel:${a.phone.replace(/[^+\d]/g, "")}` }, a.phone)] : null))),
     d.date < todayISO ? badge("Over", "neutral") : badge(d.role, d.role === "Invigilator" ? "info" : "brand"));
@@ -2221,28 +2249,30 @@ async function viewMy() {
   const tabs = h("div", { class: "seg fac-days", role: "group", "aria-label": "Day" });
   const showDay = (d) => {
     tabs.replaceChildren(...st.days.map((name, i) => h("button", { type: "button", class: i === d ? "on" : "", "aria-pressed": i === d ? "true" : "false", onclick: () => showDay(i) }, name.slice(0, 3))));
-    const rows = dayList(d, false);
+    const rows = dayList(dayItems(d, false));
     week.replaceChildren(...(rows.length ? rows : [none("calendar", `No classes on ${st.days[d]}.`)]));
   };
   showDay((di + 1) % st.days.length); // today is already at the top of the page, so the next day is opened
 
+  const grid = entityGrid(st, r.flats, "teacher", r.teacher.id, nm);
+  if (di >= 0) grid.querySelectorAll("tbody > tr")[di]?.classList.add("is-today");
+
   $main.replaceChildren(
     pageHead(`Welcome, ${r.teacher.name}`, r.teacher.designation || "Faculty"),
     LV.requestNotice(),
-    h("div", { class: "grid2 fac-top" },
-      card(`Today, ${now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}`, todayRows.length ? `${todayRows.length} class${todayRows.length === 1 ? "" : "es"}` : null,
-        todayRows.length ? h("div", null, todayRows) : none("calendar", r.timetable ? "You have no classes today." : "The timetable is not approved yet.")),
-      h("div", { class: "stack" },
-        LV.summaryCard(),
+    todayBox,
+    h("div", { class: "fac-home" },
+      card("My week", r.timetable ? `${r.term.name} · ${r.timetable.status === "final" ? "approved by the HOD" : "published"}` : "Shown when the HOD approves the timetable",
+        h("div", null,
+          h("div", { class: "fac-week" }, tabs, week),
+          h("div", { class: "card-b print-area" }, printHeader(st, `Faculty time table — ${r.teacher.name}`), h("div", { class: "tablewrap" }, grid), signatures(st))),
+        btn("Print", "printer", () => { document.body.classList.add("faculty-print"); window.print(); document.body.classList.remove("faculty-print"); }, "sm")),
+      h("div", { class: "side" },
+        LV.summaryCard(leave),
         card("Exam duties", upcoming.length ? `${upcoming.length} coming up` : null,
-          h("div", null, upcoming.length ? upcoming.slice(0, 4).map(dutyRow) : none("clipboard", "You have no exam duties at present."),
-            upcoming.length > 4 ? h("details", { class: "fac-more" }, h("summary", null, `${upcoming.length - 4} more`), upcoming.slice(4).map(dutyRow)) : null,
+          h("div", null, upcoming.length ? upcoming.slice(0, 3).map(dutyRow) : none("clipboard", "You have no exam duties at present."),
+            upcoming.length > 3 ? h("details", { class: "fac-more" }, h("summary", null, `${upcoming.length - 3} more`), upcoming.slice(3).map(dutyRow)) : null,
             past.length ? h("details", { class: "fac-more" }, h("summary", null, `Earlier duties (${past.length})`), past.map(dutyRow)) : null)))),
-    card("My week", r.timetable ? `${r.term.name} · ${r.timetable.status === "final" ? "approved by the HOD" : "published"}` : "Shown when the HOD approves the timetable",
-      h("div", null,
-        h("div", { class: "fac-week" }, tabs, week),
-        h("div", { class: "card-b print-area" }, printHeader(st, `Faculty time table — ${r.teacher.name}`), h("div", { class: "tablewrap" }, entityGrid(st, r.flats, "teacher", r.teacher.id, nm)), signatures(st))),
-      btn("Print", "printer", () => { document.body.classList.add("faculty-print"); window.print(); document.body.classList.remove("faculty-print"); }, "sm")),
   );
 }
 

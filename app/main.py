@@ -1493,7 +1493,7 @@ def my_timetable(user: dict = Depends(current_user)):
         for d in view["duties"]:
             if d["teacher"] == tch.id:
                 duties += [{**x, "test": row["name"]} for x in d["items"]]
-    duties.sort(key=lambda x: (x["date"], x["time_text"]))
+    duties.sort(key=lambda x: (x["date"], cie._minutes(x["start"])))
     st = data.settings
     return {
         "teacher": {"id": tch.id, "name": tch.name, "short": tch.short, "designation": tch.designation},

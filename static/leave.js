@@ -323,7 +323,7 @@ function requestCards({ received, sent }, reload) {
   if (promised.length) out.push(U.card("Classes you agreed to take", "The leave is not approved yet. You will be told when it is.",
     h("div", null, promised.map((x) => facRow(x, `For ${x.asker_name}`, U.btn("I cannot after all", null, () => reply([x.id], false), "sm"))))));
   if (sent.length) {
-    const lab = { asked: ["Waiting for an answer", "info"], accepted: ["Agreed", "ok"], declined: ["Declined", "bad"] };
+    const lab = { asked: "Waiting for", accepted: "Agreed:", declined: "Declined:" };
     const runs = []; // one line for each leave: dates that follow each other (a weekend may lie between)
     for (const x of [...sent].sort((a, b) => (a.date < b.date ? -1 : 1))) {
       const run = runs[runs.length - 1];
@@ -333,7 +333,8 @@ function requestCards({ received, sent }, reload) {
       const from = xs[0].date, to = xs[xs.length - 1].date;
       return h("div", { class: "fac-row" },
         h("div", { class: "when" }, h("b", null, from === to ? `${xs[0].info.day ? xs[0].info.day + ", " : ""}${fmtD(from)}` : `${fmtD(from)} – ${fmtD(to)}`)),
-        h("div", { class: "what" }, xs.map((x) => h("div", null, U.badge(lab[x.status][0], lab[x.status][1], true), ` ${x.colleague_name}`, h("span", null, ` ${x.label}${x.reply ? ` · “${x.reply}”` : ""}`)))),
+        h("div", { class: "what" }, ["accepted", "asked", "declined"].map((k) => { const who = xs.filter((x) => x.status === k);
+          return who.length ? h("div", null, h("span", { class: "st " + k }, `${lab[k]} `), who.map((x) => x.colleague_name + (x.reply ? ` (“${x.reply}”)` : "")).filter((x, i, all) => all.indexOf(x) === i).join(", ")) : null; })),
         U.btn("Continue", "chevronRight", () => (location.hash = `#/leave/new/${from}/${to}`)));
     }))));
   }
@@ -366,10 +367,21 @@ export function requestNotice() {
 }
 
 // A small card for the faculty "My timetable" dashboard.
-export function summaryCard() {
-  const box = h("div", null, h("div", { class: "card-b" }, h("span", { class: "spinner" })));
+/** The teacher's own leave data, or null when it cannot be read (the timetable must open all the same). */
+export const mine = () => U.api("GET", "/api/leave/me").catch(() => null);
+
+/** Why a teacher has no classes on a day: a holiday, or a whole day of approved leave. Empty on a normal day. */
+export function dayOff(r, iso) {
+  const hol = r?.holidays.find((x) => x.date === iso);
+  if (hol) return `Today is a holiday: ${hol.name}.`;
+  const a = r?.apps.find((x) => x.status === "approved" && !x.half && x.start <= iso && iso <= x.end);
+  return a ? `You are on leave today: ${a.type_name}.` : "";
+}
+
+export function summaryCard(r) {
+  const box = h("div", null, h("div", { class: "card-b muted" }, "Leave details are not available."));
   const c = U.card("My leave", "Days left", box, U.btn("Take a leave", "chevronRight", () => (location.hash = "#/leave"), "primary"));
-  U.api("GET", "/api/leave/me").then((r) => {
+  if (r) {
     const pend = r.apps.filter((a) => ["pending", "clarification"].includes(a.status));
     const next = r.apps.filter((a) => a.status === "approved" && a.end >= todayISO()).sort((a, b) => (a.start < b.start ? -1 : 1));
     const line = (a, text) => h("div", null, h("a", { href: `#/leave/my/${a.id}` }, `${a.type_name}, ${fmtRange(a)}`), h("span", { class: "muted" }, ` — ${text}`));
@@ -377,7 +389,7 @@ export function summaryCard() {
     const [first] = splitTypes(r.accounts);
     box.replaceChildren(news.length ? h("div", { class: "card-b", style: "display:grid;gap:4px" }, news) : null,
       h("div", { class: "fac-left" }, first.filter((a) => a.uses_balance).map((a) => h("div", null, h("b", null, n(a.available)), h("span", null, a.name)))));
-  }).catch(() => box.replaceChildren(h("div", { class: "card-b muted" }, "Leave details are not available.")));
+  }
   return c;
 }
 
@@ -470,7 +482,7 @@ async function viewApply({ mode, existing = null, when = null }) {
     const t = type();
     const single = from.value && from.value === to.value;
     if (!t?.config.half_day || !single) half = "";
-    halfBox.replaceChildren(...[["", "Full day"], ["FN", "Half day — forenoon"], ["AN", "Half day — afternoon"]].map(([k, l]) =>
+    halfBox.replaceChildren(...[["", "Full day"], ["FN", self ? "Forenoon" : "Half day — forenoon"], ["AN", self ? "Afternoon" : "Half day — afternoon"]].map(([k, l]) =>
       h("button", { type: "button", class: half === k ? "on" : "", disabled: k && !(t?.config.half_day && single), onclick: () => { half = k; drawHalf(); refresh(); } }, l)));
     const w = JSON.stringify([from.value, to.value, half]);
     if (w !== shown) { shown = w; loadCover(); }

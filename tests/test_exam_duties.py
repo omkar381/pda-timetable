@@ -74,6 +74,16 @@ def test_squad_is_filled_fairly_and_never_has_a_hall_duty(env):
     assert any(i["role"] == "Squad member" for i in d["items"])
 
 
+def test_duties_of_a_day_are_listed_from_morning_to_evening(env):
+    """02:30 PM comes after 11:30 AM (as text it would come first)."""
+    v = make(env, name="IA order")
+    clock = lambda x: (x["date"], dt.datetime.strptime(x["time_text"][:8], "%I:%M %p").time())
+    lists = [d["items"] for d in v["duties"]] + [env["f1"].get("/api/my").json()["duties"]]
+    assert any(len({x["time_text"] for x in xs if x["date"] == D[0]}) > 1 for xs in lists), "nobody has two duties on one day"
+    for xs in lists:
+        assert xs == sorted(xs, key=clock)
+
+
 def test_squad_can_be_changed_but_only_to_free_people(env):
     v = make(env)
     b = v["squad"][0]

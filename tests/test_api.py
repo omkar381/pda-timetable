@@ -90,12 +90,21 @@ def test_full_flow(c):
     # re-allot a teacher in the data so it clashes, then fix with minimal changes
     data = c.get(f"/api/terms/{tid}").json()
     d = data["data"]
-    t_rameshwari = next(t["id"] for t in d["teachers"] if t["short"] == "Rameshwari")
     a = next(x for x in d["allotments"] if x["id"] == "a_5b_set")
-    a["teachers"] = [t_rameshwari]
+    # the timetable differs from run to run, so take a teacher who really has another class at that time (the usual one when possible)
+    now = c.get(f"/api/timetables/{ttid}").json()
+    hours = lambda f: {(f["day"], q) for q in range(f["period"], f["period"] + f["duration"])}
+    own = [i for i, e in enumerate(now["entries"]) if a["id"] in e["key"].replace("+", ":").split(":")]
+    taken = set().union(*(hours(f) for f in now["flats"] if f["entry"] in own))
+    busy = {t for f in now["flats"] if f["entry"] not in own and hours(f) & taken for t in f["teachers"]} - set(a["teachers"])
+    usual = next(t["id"] for t in d["teachers"] if t["short"] == "Rameshwari")
+    load = lambda t: sum(f["duration"] for f in now["flats"] if t in f["teachers"])
+    assert taken and busy
+    a["teachers"] = [usual if usual in busy else min(sorted(busy), key=load)]
     r = c.put(f"/api/terms/{tid}/data", json={"revision": data["revision"], "data": d}, headers=H)
     assert r.status_code == 200, r.text
     after = c.get(f"/api/timetables/{ttid}").json()
+    assert after["counts"]["error"] > 0  # the re-allotment really caused a clash
     j = c.post(f"/api/timetables/{ttid}/repair", json={"time_limit": 60}, headers=H).json()
     job = wait(c, j["job"])
     assert job["state"] == "done", job
