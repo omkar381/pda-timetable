@@ -119,7 +119,7 @@ class Engine:
         a.now = has("now", "current", "currently", "present", "presently", "right") or "at present" in t or "at the moment" in t
         a.next = has("next", "upcoming")
         a.free = has("free", "empty", "vacant", "available", "idle")
-        a.who = has("who", "whom", "teacher", "faculty", "staff")
+        a.who = has("who", "whom", "teacher", "teachers", "faculty", "staff")
         a.when = has("when", "timing", "timings", "slots", "schedule", "days")
         # "IA" alone means the IA test; "I A", "1A" or "IA section" mean first-year section A
         ia_section = bool(re.search(r"\bia\s+sec(?:tion)?\b", t))
@@ -446,6 +446,14 @@ class Engine:
                     txt = ", ".join(f"P{self.st.periods[p].label}" for p in free) or "no free period"
                     lines.append(f"{self.dname(d)}: {txt}")
                 out.append(card(f"{name} — free periods", lines, "free"))
+            return
+        if a.who and not (a.rooms or a.want_hall or a.want_lab):
+            if day is None or a.period is None:
+                out.append(card("Which day and period?", ["Add a time, e.g. “who is free now” or “who is free Friday P5”."], "info"))
+                return
+            busy = {t for f in self.at(day, a.period, lambda f: True) for t in f.teachers}
+            names = sorted(t.name for t in self.d.teachers if t.id not in busy and [day, a.period] not in t.unavailable)
+            out.append(card(f"Free teachers — {self.when_text(a)}", [", ".join(names) or "No teacher is free.", "By the timetable; leave is not counted."], "free"))
             return
         # rooms
         if day is None or a.period is None:

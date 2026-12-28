@@ -22,6 +22,19 @@ const ACTION = { submitted: "Applied", approved_stage: "Recommended", approved: 
 const isOffice = () => ["admin", "superadmin", "principal"].includes(U.me()?.role);
 const canConfigure = () => ["admin", "superadmin"].includes(U.me()?.role);
 
+/** Messages of the server in everyday writing: "2027-02-22 to 2027-02-22 · 1 day(s)" becomes "22 Feb 2027 · 1 day". */
+export function plainText(s) {
+  return String(s || "")
+    .replace(/(\d{4}-\d\d-\d\d) to \1/g, "$1")
+    .replace(/\b\d{4}-\d\d-\d\d\b/g, (d) => fmtD(d))
+    .replace(/\b(\d\d)-(\d\d)-(\d{4}) ([A-Z][a-z]{2}) P[IVX\d]+(?:[–-][IVX\d]+)? \(([^)]+)\) - ([^;.]+)/g, (_, d, m, y, day, time, rest) => `${day}, ${fmtD(`${y}-${m}-${d}`)}, ${time}: ${rest.replace(/ - /g, " · ")}`)
+    .replace(/\b(\d+(?:\.\d+)?) ([a-z]+?)(y\(ies\)|\(e?s\))/g, (_, k, word, end) => `${k} ${word}${end[0] === "y" ? (k === "1" ? "y" : "ies") : k === "1" ? "" : end.slice(1, -1)}`);
+}
+const whenText = (ts) => {
+  const d = new Date(ts * 1000);
+  return d.toDateString() === new Date().toDateString() ? `Today, ${d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}` : U.fmtTime(ts);
+};
+
 function status(a) {
   const s = a.status;
   if (s === "pending") return U.badge(`Pending · ${STAGE[a.stage_name] || "HOD"}`, "warn", true);
@@ -75,23 +88,27 @@ async function openFile(url, printIt = false) {
   }
 }
 
-function fileRows(files, base) {
+/** `own`: the teacher's own page, where the file name and the version of a first order say nothing. */
+function fileRows(files, base, own = false) {
   const orders = files.filter((f) => f.kind === "sanction");
   const att = files.filter((f) => f.kind === "attachment");
   const row = (f, label) => h("div", { class: "lv-file" + (f.superseded ? " old" : "") },
     icon(f.kind === "sanction" ? "file" : "clipboard", 18),
-    h("div", { class: "grow" }, h("b", null, label), h("div", { class: "small muted" }, `${f.filename} · ${(f.size / 1024).toFixed(0)} KB · ${U.fmtTime(f.created_at)}${f.note ? " · " + f.note : ""}`)),
+    h("div", { class: "grow" }, h("b", null, label), h("div", { class: "small muted" }, own && f.kind === "sanction" ? [f.ref_no, U.fmtTime(f.created_at)].filter(Boolean).join(" · ") : `${f.filename} · ${(f.size / 1024).toFixed(0)} KB · ${U.fmtTime(f.created_at)}${f.note ? " · " + f.note : ""}`)),
     h("div", { class: "row" },
       U.btn("Preview", "eye", () => openFile(`${base}/${f.id}`), "sm"),
       U.btn("Download", "download", () => U.download(`${base}/${f.id}`), "sm"),
       f.kind === "sanction" && !f.superseded ? U.btn("Print", "printer", () => openFile(`${base}/${f.id}`, true), "sm") : null));
   return h("div", { class: "stack", style: "gap:6px" },
-    orders.length ? orders.map((f) => row(f, `Leave sanction order${f.ref_no ? " " + f.ref_no : ""} · version ${f.version}${f.superseded ? " (superseded)" : ""}`)) : null,
+    orders.length ? orders.map((f) => row(f, own && f.version === 1 && !f.superseded ? "Leave sanction order" : `Leave sanction order${f.ref_no ? " " + f.ref_no : ""} · version ${f.version}${f.superseded ? " (superseded)" : ""}`)) : null,
     att.map((f) => row(f, "Supporting document")),
     !files.length ? h("div", { class: "muted small" }, "No documents.") : null);
 }
 
-function timeline(hist) {
+function timeline(hist, own = false) {
+  if (own) return h("ol", { class: "lv-timeline" }, hist.map((x) => h("li", { class: "a-" + x.action },
+    h("b", null, ACTION[x.action] || x.action), x.actor === U.me()?.username ? " by you" : x.stage ? ` by the ${STAGE[x.stage] || x.stage}` : "",
+    h("div", { class: "small muted" }, U.fmtTime(x.ts)), x.comment ? h("div", { class: "small" }, plainText(x.comment)) : null)));
   return h("ol", { class: "lv-timeline" }, hist.map((x) => h("li", { class: "a-" + x.action },
     h("div", null, h("b", null, ACTION[x.action] || x.action), x.stage ? h("span", { class: "muted" }, ` · ${STAGE[x.stage] || x.stage}`) : null, h("span", { class: "muted small" }, ` — ${x.actor || ""}, ${U.fmtTime(x.ts)}`)),
     x.comment ? h("div", { class: "small" }, x.comment) : null)));
@@ -165,7 +182,7 @@ export function bell() {
     if (open) return close();
     await poll();
     open = h("div", { class: "menu lv-notes" },
-      h("div", { class: "row", style: "padding:6px 10px;justify-content:space-between" }, h("b", null, "Notifications"),
+      h("div", { class: "nh" }, h("b", null, "Notifications"),
         h("span", { class: "row" },
           "Notification" in window && Notification.permission === "default" ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); Notification.requestPermission(); } }, "Desktop alerts") : null,
           NOTE.unread ? h("a", { href: "#", onclick: async (e) => { e.preventDefault(); await U.api("POST", "/api/notifications/read", {}); await poll(); close(); } }, "Mark all read") : null)),
@@ -174,7 +191,7 @@ export function bell() {
         await U.api("POST", "/api/notifications/read", { id: x.id }).catch(() => {});
         poll();
         if (x.link) location.hash = x.link;
-      } }, icon(x.read ? "bell" : "info", 16), h("div", null, h("b", null, x.title), h("span", null, `${x.body ? x.body + " · " : ""}${U.fmtTime(x.ts)}`))))
+      } }, h("i", { class: "dot", title: x.read ? "" : "New" }), h("div", null, h("b", null, plainText(x.title)), x.body ? h("span", null, plainText(x.body)) : null, h("time", null, whenText(x.ts)))))
         : h("div", { class: "muted", style: "padding:10px" }, "No notifications."));
     wrap.appendChild(open);
     setTimeout(() => document.addEventListener("mousedown", outside), 0);
@@ -200,7 +217,7 @@ async function poll() {
     const newest = r.items[0]?.id || 0;
     if (NOTE.lastId !== null && newest > NOTE.lastId && "Notification" in window && Notification.permission === "granted") {
       for (const x of r.items.filter((i) => i.id > NOTE.lastId && !i.read).slice(0, 3)) {
-        try { new Notification(x.title, { body: x.body, icon: "/static/brand/pda-emblem.png", tag: "lv" + x.id }); } catch { /* not allowed here */ }
+        try { new Notification(plainText(x.title), { body: plainText(x.body), icon: "/static/brand/pda-emblem.png", tag: "lv" + x.id }); } catch { /* not allowed here */ }
       }
     }
     NOTE = { unread: r.unread, items: r.items, lastId: newest };
@@ -302,7 +319,9 @@ async function viewTeacher() {
 
 /** Requests from colleagues (answer) and my own requests (state). */
 function requestCards({ received, sent }, reload) {
-  const reply = (ids, accept) => U.guarded(async () => {
+  let answering = false; // Accept and Decline of one list wait for each other
+  const reply = (ids, accept) => answering ? null : U.guarded(async () => {
+    answering = true;
     let note = "";
     if (!accept) {
       const box = h("input", { type: "text", maxlength: 300, style: "width:100%", placeholder: "Reason (optional)" });
@@ -311,8 +330,8 @@ function requestCards({ received, sent }, reload) {
     }
     const r = await U.api("POST", "/api/leave/me/requests/answer", { ids, accept, note });
     U.toast((accept ? "Accepted. " : "Declined. ") + "Your colleague has been told." + (r.problems.length ? ` ${r.problems.join(" ")}` : ""), !!r.problems.length);
-    reload();
-  });
+    await reload();
+  }).finally(() => (answering = false));
   const asked = received.filter((x) => x.status === "asked"), promised = received.filter((x) => x.status === "accepted");
   const by = new Map();
   for (const x of asked) by.set(x.asker_name, [...(by.get(x.asker_name) || []), x]);
@@ -375,7 +394,7 @@ export function dayOff(r, iso) {
   const hol = r?.holidays.find((x) => x.date === iso);
   if (hol) return `Today is a holiday: ${hol.name}.`;
   const a = r?.apps.find((x) => x.status === "approved" && !x.half && x.start <= iso && iso <= x.end);
-  return a ? `You are on leave today: ${a.type_name}.` : "";
+  return !a ? "" : a.type_code === "OD" ? "You are on official duty today." : `You are on leave today: ${a.type_name}.`;
 }
 
 export function summaryCard(r) {
@@ -401,6 +420,14 @@ async function viewMyApp(id) {
   U.setCrumbs([{ label: "Take a leave", href: "#/leave" }, { label: `${a.type_code} · ${fmtRange(a)}` }]);
   const q = [...a.history].reverse().find((x) => x.action === "clarification");
   const rej = [...a.history].reverse().find((x) => x.action === "rejected" || x.action === "cancelled");
+  const takers = a.substitutes.length && a.substitutes.every((x) => x.substitute_name) ? [...new Set(a.substitutes.map((x) => x.substitute_name))] : [];
+  const classes = a.substitutes.length ? U.card("Classes during the leave", null, h("div", null, a.substitutes.map((x) => {
+      let info = {};
+      try { info = JSON.parse(x.info || "{}"); } catch { info = {}; }
+      const i = (a.impact || []).find((y) => y.date === x.date && y.period === x.period) || {};
+      return facRow({ date: x.date, label: x.label, sections: x.sections, info: { ...i, ...info } }, null,
+        x.substitute_name ? h("div", { class: "by" }, h("b", null, x.substitute_name), h("span", null, x.status === "confirmed" ? "will take it" : x.source === "agreed" ? "has agreed" : "proposed")) : U.badge(x.status === "unfilled" ? "No free teacher" : "HOD will arrange", "warn", true));
+    }))) : null;
   M.replaceChildren(
     U.pageHead(a.type_name, `${fmtRange(a)} · ${plural(a.days, "day")}`, [
       a.status === "clarification" ? U.btn("Correct & resubmit", "undo", () => viewApply({ mode: "self", existing: a }), "primary") : null,
@@ -410,20 +437,13 @@ async function viewMyApp(id) {
     a.status === "clarification" && q ? U.callout(h("span", null, h("b", null, "The HOD asks: "), q.comment), "warn", "info") : null,
     a.status === "pending" ? U.callout(`Sent to the ${STAGE[a.stage_name] || "HOD"}. There is nothing more for you to do; you will see the decision here and under the bell.`, "", "clock") : null,
     ["rejected", "cancelled"].includes(a.status) && rej ? U.callout(h("span", null, h("b", null, a.status === "rejected" ? "Reason for rejection: " : "Reason for cancellation: "), rej.comment), "bad", "alert") : null,
-    h("div", { class: "grid2" },
+    a.status === "approved" ? U.callout(["Approved. ", takers.length ? `Your classes are with ${nameList(takers)}. ` : "", a.files.some((f) => f.kind === "sanction") ? "Your sanction order is ready on this page." : ""].join(""), "ok", "check") : null,
+    h("div", { class: "fac-home app" }, h("div", { class: "main" }, classes, U.card("Progress", null, h("div", { class: "card-b" }, timeline(a.history, true)))), h("div", { class: "side" },
       U.card("Application", a.ref_no ? `Order ${a.ref_no}` : `No. LA-${String(a.id).padStart(5, "0")}`, h("div", { class: "card-b" }, kv([
         ["Leave", `${a.type_name} (${a.type_code})${a.paid ? "" : " — without pay"}`], ["Dates", fmtRange(a)], ["Days", n(a.days)],
         ["Reason", a.reason], ["Contact", a.contact || "—"], ["Applied", U.fmtTime(a.created_at)],
         ["Approval", a.chain.map((s) => STAGE[s]).join(" → ")]]))),
-      U.card("Documents", a.status === "approved" ? "Your sanction order — preview, download or print" : null, h("div", { class: "card-b" }, fileRows(a.files, "/api/leave/me/files")))),
-    a.substitutes.length ? U.card("Classes during the leave", null, h("div", null, a.substitutes.map((x) => {
-      let info = {};
-      try { info = JSON.parse(x.info || "{}"); } catch { info = {}; }
-      const i = (a.impact || []).find((y) => y.date === x.date && y.period === x.period) || {};
-      return facRow({ date: x.date, label: x.label, sections: x.sections, info: { ...i, ...info } }, null,
-        x.substitute_name ? h("div", { class: "by" }, h("b", null, x.substitute_name), h("span", null, x.status === "confirmed" ? "will take it" : x.source === "agreed" ? "has agreed" : "proposed")) : U.badge(x.status === "unfilled" ? "No free teacher" : "HOD will arrange", "warn", true));
-    }))) : null,
-    U.card("Progress", null, h("div", { class: "card-b" }, timeline(a.history))),
+      U.card("Documents", null, h("div", { class: "card-b" }, fileRows(a.files, "/api/leave/me/files", true))))),
   );
 }
 
@@ -535,8 +555,8 @@ async function viewApply({ mode, existing = null, when = null }) {
           ? `You have ${plural(have, "day")} now and ${n(r.after)} after approval.` : r.type.paid ? "Not taken from any balance." : "This leave is without pay.")),
         r.breakdown.length > 1 ? h("div", { class: "lv-days" }, r.breakdown.slice(0, 62).map((d) => h("span", { class: "lv-day" + (d.counted ? " on" : "") + (d.off ? " off" : ""), title: d.off || "" },
           `${+d.date.slice(8)} ${MONTHS[+d.date.slice(5, 7) - 1]}`, d.off ? h("small", null, ` ${d.off}`) : null))) : null,
-        errs.length ? h("ul", { class: "issues" }, errs.map((x) => h("li", { class: "error" }, icon("alert", 15), h("span", null, x)))) : null,
-        r.warnings.length ? h("ul", { class: "issues" }, r.warnings.map((x) => h("li", { class: "warning" }, icon("info", 15), h("span", null, x)))) : null);
+        errs.length ? h("ul", { class: "issues" }, errs.map((x) => h("li", { class: "error" }, icon("alert", 15), h("span", null, plainText(x))))) : null,
+        r.warnings.length ? h("ul", { class: "issues" }, r.warnings.map((x) => h("li", { class: "warning" }, icon("info", 15), h("span", null, plainText(x))))) : null);
       paintSubmit();
       return;
     }
@@ -548,7 +568,7 @@ async function viewApply({ mode, existing = null, when = null }) {
         h("div", null, h("div", { class: "l" }, "Leave year"), h("div", { class: "v small" }, r.year))),
       h("div", { class: "lv-days" }, r.breakdown.slice(0, 62).map((d) => h("span", { class: "lv-day" + (d.counted ? " on" : "") + (d.off ? " off" : ""), title: d.off || "" },
         `${+d.date.slice(8)} ${MONTHS[+d.date.slice(5, 7) - 1]}`, d.off ? h("small", null, ` ${d.off}`) : null))),
-      r.errors.length ? h("ul", { class: "issues" }, r.errors.map((x) => h("li", { class: "error" }, icon("alert", 15), h("span", null, x)))) : null,
+      r.errors.length ? h("ul", { class: "issues" }, r.errors.map((x) => h("li", { class: "error" }, icon("alert", 15), h("span", null, plainText(x))))) : null,
       r.warnings.length ? h("ul", { class: "issues" }, r.warnings.map((x) => h("li", { class: "warning" }, icon("info", 15), h("span", null, x)))) : null,
       r.ok ? h("div", { class: "ok-txt small" }, icon("check", 14), " No policy problems. The leave is deducted only after approval.") : null,
     );
@@ -590,14 +610,16 @@ async function viewApply({ mode, existing = null, when = null }) {
     }
     paintSubmit();
   };
-  const ask = (items) => U.guarded(async () => {
+  let asking = false; // "Ask" of one class and "Ask for all" wait for each other
+  const ask = (items) => asking ? null : U.guarded(async () => {
+    asking = true;
     const r = await U.api("POST", "/api/leave/me/cover/ask", { ...range(), items, message: askNote.value, app_id: existing?.id ?? null });
     U.toast(`${plural(r.asked, "request")} sent.` + (r.skipped.length ? ` Not sent: ${r.skipped.join("; ")}.` : ""), !!r.skipped.length);
     cov = r.cover;
     sig = JSON.stringify(cov);
     drawCover();
     paintSubmit();
-  });
+  }).finally(() => (asking = false));
   const drawCover = () => {
     if (!cov) return;
     if (!cov.total) { subsBox.replaceChildren(h("div", { class: "muted small" }, "You have no classes or exam duties in these dates.")); return; }

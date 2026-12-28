@@ -193,8 +193,18 @@ const isFaculty = () => ME && ME.role === "faculty";
 const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
 const slotName = (st, d, p) => `${st.days[d] ?? "?"} · P${st.periods[p]?.label ?? p + 1}`;
 
+/** A button. While its work is going on (a slow connection), further presses do nothing: a request is never sent twice. */
 function btn(label, ic, onclick, cls = "", extra = {}) {
-  return h("button", { class: cls, onclick, ...extra }, ic ? icon(ic, 16) : null, label);
+  const b = h("button", { class: cls, ...extra }, ic ? icon(ic, 16) : null, label);
+  if (onclick) b.addEventListener("click", (e) => {
+    if (b.getAttribute("aria-busy") === "true") return;
+    const work = onclick(e);
+    if (typeof work?.finally !== "function") return;
+    b.setAttribute("aria-busy", "true");
+    const done = () => b.removeAttribute("aria-busy");
+    work.then(done, (err) => { done(); throw err; });
+  });
+  return b;
 }
 
 function pageHead(title, sub, actions = [], badges = []) {
@@ -485,13 +495,34 @@ async function logout() {
 }
 
 /* ====================================================================== login */
+/** A password field with a Show button; `label` is the text above it. */
+function passwordField(label, input) {
+  const b = h("button", { type: "button", class: "ghost sm", "aria-pressed": "false", onclick: () => {
+    const hidden = input.type === "password";
+    input.type = hidden ? "text" : "password";
+    b.textContent = hidden ? "Hide" : "Show";
+    b.setAttribute("aria-pressed", String(hidden));
+    input.focus();
+  } }, "Show");
+  return h("div", { class: "pwfield" }, h("label", { class: "field" }, label, input), b);
+}
+
 function viewLogin() {
   renderBrand();
+  document.body.classList.remove("fac");
   $menu.replaceChildren();
   $top.replaceChildren();
-  const u = h("input", { type: "text", autocomplete: "username", placeholder: "Username" });
-  const p = h("input", { type: "password", autocomplete: "current-password", placeholder: "Password" });
-  const go = async () => {
+  const u = h("input", { type: "text", name: "username", autocomplete: "username", autocapitalize: "none", spellcheck: "false" });
+  const p = h("input", { type: "password", name: "password", autocomplete: "current-password" });
+  const err = h("p", { class: "login-err", role: "alert", hidden: true });
+  const send = h("button", { type: "submit", class: "primary" }, "Login");
+  const go = async (ev) => {
+    ev.preventDefault();
+    const missing = !u.value.trim() ? u : !p.value ? p : null;
+    err.hidden = true;
+    if (missing) { err.textContent = missing === u ? "Type your username." : "Type your password."; err.hidden = false; missing.focus(); return; }
+    send.disabled = true;
+    send.textContent = "Please wait…";
     try {
       const lr = await api("POST", "/api/login", { username: u.value, password: p.value });
       setToken(lr.token);
@@ -500,32 +531,28 @@ function viewLogin() {
       location.hash = "#/";
       route();
     } catch (e) {
-      toast(e.message, true);
+      err.textContent = e.message;
+      err.hidden = false;
+      send.disabled = false;
+      send.textContent = "Login";
+      p.select();
     }
   };
-  p.addEventListener("keydown", (e) => e.key === "Enter" && go());
-  u.addEventListener("keydown", (e) => e.key === "Enter" && p.focus());
-  const mod = (ic, t, d) => h("tr", null, h("td", null, icon(ic, 16)), h("td", null, h("b", null, t), h("div", { class: "muted small" }, d)));
+  const now = new Date(), hr = now.getHours();
   $main.replaceChildren(
-    h("div", { class: "login-page" },
-      h("section", { class: "login-info" },
-        h("h2", null, "Timetable Management System"),
-        h("p", { class: "lead" }, "Department of Computer Science & Engineering [CSE & CSD] — class timetable, faculty allotment and room / laboratory allotment."),
-        h("table", { class: "data" }, h("tbody", null,
-          mod("calendar", "Timetable generation", "Clash-free timetables for every section, faculty member, room and laboratory."),
-          mod("flask", "Lab batch rotation", "Batch-wise laboratories, shared electives, half days and fixed periods."),
-          mod("refresh", "Re-allotment", "Change a faculty allotment and fix the timetable with the fewest changes."),
-          mod("compare", "Verification", "Check a hand-made timetable against every rule and compare versions."),
-          mod("file", "Reports", "College-format PDF and Excel with letterhead and signature blocks."))),
-        h("p", { class: "muted small", style: "margin:14px 0 0" }, "Designed & developed by Omkar Padashetty, B.E. CSE, 5th Semester, Section B.")),
-      h("section", { class: "login-box" },
-        h("div", { class: "mh" }, icon("lock", 15), "User Login"),
-        h("div", { class: "mb" },
-          h("label", { class: "field" }, "Username", u),
-          h("label", { class: "field" }, "Password", p),
-          h("button", { class: "primary", onclick: go }, "Login"),
-          installButton(""),
-          h("div", { class: "note" }, "Use the account issued by the department. Faculty: your username is your short name as the HOD gave it to you; change the first password the HOD gives you.")))),
+    h("div", { class: "login" },
+      h("section", { class: "login-about" },
+        h("p", { class: "date" }, now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })),
+        h("h1", null, hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening"),
+        h("p", { class: "lead" }, "The timetable, leave and examination duties of the Department of Computer Science & Engineering, CSE & CSD.")),
+      h("form", { class: "login-form", novalidate: true, onsubmit: go },
+        h("h2", null, "Login"),
+        err,
+        h("label", { class: "field" }, "Username", u),
+        passwordField("Password", p),
+        send,
+        h("p", { class: "note" }, "Use the username and password given by the department. If you have forgotten them, ask the HOD's office."),
+        installButton(""))),
   );
   renderFoot();
   u.focus();
@@ -1845,25 +1872,48 @@ function viewAccount(forced = false) {
   NAV = "account";
   renderSide();
   setCrumbs([{ label: "My account" }]);
-  const old = h("input", { type: "password" });
-  const n1 = h("input", { type: "password" });
-  const n2 = h("input", { type: "password" });
-  const go = () => {
-    if (n1.value !== n2.value) return toast("The two new passwords are different.", true);
+  const old = h("input", { type: "password", autocomplete: "current-password" });
+  const n1 = h("input", { type: "password", autocomplete: "new-password" });
+  const n2 = h("input", { type: "password", autocomplete: "new-password" });
+  const hint = h("p", { class: "pwhint", role: "status" });
+  const save = h("button", { type: "submit", class: "primary" }, icon("key", 15), "Change password");
+  const check = () => {
+    const a = n1.value, b = n2.value;
+    hint.textContent = !a ? "Use at least 8 characters." : a.length < 8 ? `${8 - a.length} more character${a.length === 7 ? "" : "s"} needed.` : !b ? "Now type it once more." : a !== b ? "The two new passwords are different." : "Both are the same.";
+    hint.classList.toggle("ok", a.length >= 8 && a === b);
+    save.disabled = !(old.value && a.length >= 8 && a === b);
+  };
+  for (const x of [old, n1, n2]) x.addEventListener("input", check);
+  const go = (ev) => {
+    ev.preventDefault();
+    if (save.disabled) return;
     guarded(async () => {
       const r = await api("POST", "/api/me/password", { old: old.value, new: n1.value });
       if (r.token) setToken(r.token);
       toast("Password changed.");
       old.value = n1.value = n2.value = "";
+      check();
       if (ME.must_change) { ME.must_change = false; location.hash = "#/"; route(); }
     });
   };
+  check();
+  const details = h("dl", { class: "kv lv-kv" });
+  const fill = (pairs) => details.replaceChildren(...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", null, k), h("dd", null, v)]));
+  const role = ROLE_LABEL[ME.role] || ME.role;
+  fill([["Username", ME.username], ["Account", role]]);
+  if (isFaculty() && !forced)
+    Promise.all([api("GET", "/api/my"), LV.mine()]).then(([r, leave]) => fill([
+      ["Name", r.teacher?.name], ["Designation", r.teacher?.designation], ["Username", ME.username], ["Account", role],
+      ["E-mail", leave ? leave.email || h("a", { href: "#/leave" }, "Add it on the page Take a leave") : null]])).catch(() => {});
   $main.replaceChildren(
-    pageHead("My account", `Signed in as ${ME.username} — ${ROLE_LABEL[ME.role] || ME.role}.`),
+    pageHead("My account", null),
     forced ? callout("Please choose your own password before you continue. The first password was given by the department.", "warn", "key") : null,
-    h("div", { style: "max-width:440px" }, card("Change password", "Use at least 8 characters", h("div", { class: "card-b stack" },
-      h("label", { class: "field" }, "Current password", old), h("label", { class: "field" }, "New password", n1), h("label", { class: "field" }, "Repeat new password", n2),
-      h("div", null, btn("Change password", "key", go, "primary"))))),
+    h("div", { class: "account" },
+      card("Change password", null, h("form", { class: "card-b stack", onsubmit: go },
+        h("input", { type: "text", autocomplete: "username", value: ME.username, hidden: true }),
+        passwordField("Current password", old), passwordField("New password", n1), passwordField("Repeat new password", n2), hint, h("div", null, save))),
+      forced ? null : card("Your details", null, h("div", null, h("div", { class: "card-b" }, details),
+        h("div", { class: "card-b row account-links" }, btn("User manual", "book", () => window.open("/static/manual/manual.html", "_blank", "noopener")), btn("Log out", "logout", logout))))),
   );
 }
 

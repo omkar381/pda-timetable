@@ -45,6 +45,19 @@ def test_where_is_teacher(eng):
     assert "OOPS" in text(r) and "LH22" in text(r)
 
 
+def test_who_is_free_names_teachers_not_rooms(eng):
+    for q in ("who is free on Monday 2nd period", "free teachers Monday P2", "which faculty is free Monday 2nd period"):
+        r = ask(eng, q)
+        assert r["answers"][0]["title"].startswith("Free teachers"), r
+        named = text(r)
+        busy = {t for f in eng.at(0, 1, lambda f: True) for t in f.teachers}
+        assert busy and not [t for t in busy if eng.tname(t) in named]
+        assert any(t.name in named for t in eng.d.teachers if t.id not in busy)
+    # a question about rooms still gets rooms, and without a time the search asks for one
+    assert ask(eng, "free halls Monday P2")["answers"][0]["title"].startswith("Free halls")
+    assert "who is free now" in text(ask(eng, "who is free on Monday"))
+
+
 def test_free_questions(eng):
     assert "Tue:" in text(ask(eng, "Sayyada free on Tuesday"))
     r = ask(eng, "free labs Friday P5")
