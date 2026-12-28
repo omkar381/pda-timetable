@@ -358,6 +358,7 @@ function renderSide() {
   const link = (label, ic, href, key) => h("div", { class: "mitem" + (NAV === key ? " on" : "") }, h("a", { href }, icon(ic, 15), label));
   const t = CTX ? (k) => `#/term/${CTX.termId}/${k}` : null;
   const di = (k, label, ic) => h("a", { href: t(k), class: NAV === k ? "on" : "" }, icon(ic, 15), label);
+  document.body.classList.toggle("fac", isFaculty()); // larger text and buttons for the teachers' three pages
   if (isFaculty()) {
     $menu.replaceChildren(link("My timetable", "calendar", "#/", "my"), link("Take a leave", "calX", "#/leave", "leave"), link("My account", "user", "#/account", "account"), h("span", { class: "spacer" }), searchBox());
     return;
@@ -2178,48 +2179,70 @@ async function viewMy() {
   const wd = now.toLocaleDateString("en-US", { weekday: "short" }).toLowerCase();
   const di = st.days.findIndex((d) => d.toLowerCase().startsWith(wd.slice(0, 3)));
   const mins = now.getHours() * 60 + now.getMinutes();
-  const today = di < 0 ? [] : r.flats.filter((f) => f.day === di).sort((a, b) => a.period - b.period);
-  const seen = new Set();
-  const todayRows = [];
-  let nextMarked = false;
-  for (const f of today) {
-    const k = `${f.period}|${f.label}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    const p0 = st.periods[f.period], p1 = st.periods[Math.min(st.periods.length - 1, f.period + f.duration - 1)];
-    const a = periodMinutes(p0?.start), b = periodMinutes(p1?.end);
-    let state = "";
-    if (a !== null && b !== null) {
-      if (mins >= b) state = "done";
-      else if (mins >= a) state = "now";
-      else if (!nextMarked) { state = "next"; nextMarked = true; }
+  /** The classes of one day, in order; for today each one also tells whether it is over, going on or next. */
+  const dayList = (day, live) => {
+    const seen = new Set();
+    let nextMarked = false;
+    const rows = [];
+    for (const f of r.flats.filter((x) => x.day === day).sort((x, y) => x.period - y.period)) {
+      const k = `${f.period}|${f.label}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const p0 = st.periods[f.period], p1 = st.periods[Math.min(st.periods.length - 1, f.period + f.duration - 1)];
+      const a = periodMinutes(p0?.start), b = periodMinutes(p1?.end);
+      let state = "";
+      if (live && a !== null && b !== null) {
+        if (mins >= b) state = "done";
+        else if (mins >= a) state = "now";
+        else if (!nextMarked) { state = "next"; nextMarked = true; }
+      }
+      const where = [f.sections.map((x) => r.names.section[x] || "?").join(", "), f.rooms.filter(Boolean).map((x) => r.names.room[x] || "?").join(", ")].filter(Boolean).join(" · ");
+      rows.push(h("div", { class: "fac-row" + (state ? " " + state : "") },
+        h("div", { class: "when" }, h("b", null, `${p0?.start || ""}–${p1?.end || ""}`), h("span", null, `Period ${p0?.label}${f.duration > 1 ? "–" + p1?.label : ""}`)),
+        h("div", { class: "what" }, h("b", null, f.label), where ? h("span", null, where) : null),
+        state === "now" ? badge("Now", "ok", true) : state === "next" ? badge("Next", "info", true) : state === "done" ? badge("Over", "neutral") : null));
     }
-    todayRows.push(h("tr", { class: state === "done" ? "muted" : "" },
-      h("td", null, h("b", null, `P${p0?.label}${f.duration > 1 ? "–" + p1?.label : ""}`), h("div", { class: "small muted" }, `${p0?.start || ""}–${p1?.end || ""}`)),
-      h("td", null, h("b", null, f.label)),
-      h("td", null, f.sections.map((s) => r.names.section[s] || "?").join(", ")),
-      h("td", null, f.rooms.filter(Boolean).map((x) => r.names.room[x] || "?").join(", ") || "—"),
-      h("td", null, state === "now" ? badge("Now", "ok", true) : state === "next" ? badge("Next", "info", true) : state === "done" ? badge("Over", "neutral") : "")));
-  }
+    return rows;
+  };
+  const todayRows = di < 0 ? [] : dayList(di, true);
+  const none = (ic, text) => h("div", { class: "fac-none" }, icon(ic, 18), text);
   const pad = (n) => String(n).padStart(2, "0");
   const todayISO = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const upcoming = r.duties.filter((d) => d.date >= todayISO);
-  const duties = [...upcoming, ...r.duties.filter((d) => d.date < todayISO).reverse()];
+  const past = r.duties.filter((d) => d.date < todayISO).reverse();
+  const dutyRow = (d) => h("div", { class: "fac-row" + (d.date < todayISO ? " done" : "") },
+    h("div", { class: "when" }, h("b", null, d.date_text), h("span", null, d.time_text)),
+    h("div", { class: "what" }, h("b", null, [d.rooms.length ? `Hall ${d.rooms.join(" & ")}` : null, d.class, d.subject].filter(Boolean).join(" · ") || d.test), h("span", null, d.test),
+      (d.attenders || []).map((a) => h("span", null, `Papers brought by ${a.name}`, a.phone ? [" · ", h("a", { href: `tel:${a.phone.replace(/[^+\d]/g, "")}` }, a.phone)] : null))),
+    d.date < todayISO ? badge("Over", "neutral") : badge(d.role, d.role === "Invigilator" ? "info" : "brand"));
+
+  // the week: one day at a time on a phone, the full table on a computer and on paper
+  const week = h("div");
+  const tabs = h("div", { class: "seg fac-days", role: "group", "aria-label": "Day" });
+  const showDay = (d) => {
+    tabs.replaceChildren(...st.days.map((name, i) => h("button", { type: "button", class: i === d ? "on" : "", "aria-pressed": i === d ? "true" : "false", onclick: () => showDay(i) }, name.slice(0, 3))));
+    const rows = dayList(d, false);
+    week.replaceChildren(...(rows.length ? rows : [none("calendar", `No classes on ${st.days[d]}.`)]));
+  };
+  showDay((di + 1) % st.days.length); // today is already at the top of the page, so the next day is opened
+
   $main.replaceChildren(
-    pageHead(`Welcome, ${r.teacher.name}`, `${r.teacher.designation || "Faculty"} · ${r.term.name}${r.timetable ? ` · ${r.timetable.name} (${r.timetable.status === "final" ? "approved by HOD" : "published"})` : ""}`,
-      [btn("Print my timetable", "printer", () => { document.body.classList.add("faculty-print"); window.print(); document.body.classList.remove("faculty-print"); })]),
-    LV.summaryCard(),
-    h("div", { class: "grid2" },
-      card(`Today — ${now.toLocaleDateString("en-IN", { weekday: "long", day: "2-digit", month: "long" })}`, di < 0 ? "No classes on this day" : `${todayRows.length} class(es)`,
-        todayRows.length ? h("div", { class: "tablewrap" }, h("table", { class: "data" }, h("thead", null, h("tr", null, ["Period", "Class", "Section", "Room", ""].map((x) => h("th", null, x)))), h("tbody", null, todayRows)))
-          : h("div", { class: "card-b" }, h("div", { class: "empty-state" }, icon("calendar", 28), h("div", null, r.timetable ? "No classes today." : "The timetable is not approved yet.")))),
-      card("Examination duties", duties.length ? `${upcoming.length} upcoming · ${duties.length - upcoming.length} done` : "No duties",
-        duties.length ? h("div", { class: "tablewrap" }, h("table", { class: "data duties" }, h("thead", null, h("tr", null, ["Date", "Time", "Class", "Hall", "Papers brought by", "Duty"].map((x) => h("th", null, x)))),
-          h("tbody", null, duties.map((d) => h("tr", { class: d.date < todayISO ? "muted" : "" }, h("td", null, h("b", null, d.date_text), h("div", { class: "small muted" }, d.test)), h("td", null, d.time_text), h("td", null, [d.class, d.subject].filter(Boolean).join(" · ")), h("td", null, d.rooms.join(" & ") || "—"),
-            h("td", null, d.attenders?.length ? d.attenders.map((a) => h("div", null, a.name, a.phone ? h("div", { class: "small" }, h("a", { href: `tel:${a.phone.replace(/[^+\d]/g, "")}` }, a.phone)) : null)) : h("span", { class: "muted" }, "—")), h("td", null, d.date < todayISO ? badge("Over", "neutral") : badge(d.role, d.role === "Invigilator" ? "info" : "brand")))))))
-          : h("div", { class: "card-b" }, h("div", { class: "empty-state" }, icon("clipboard", 28), h("div", null, "No invigilation duty."))))),
-    card("My weekly timetable", r.timetable ? null : "Shown when the HOD approves the timetable as Final or publishes it",
-      h("div", { class: "card-b print-area" }, printHeader(st, `Faculty time table — ${r.teacher.name}`), h("div", { class: "tablewrap" }, entityGrid(st, r.flats, "teacher", r.teacher.id, nm)), signatures(st))),
+    pageHead(`Welcome, ${r.teacher.name}`, r.teacher.designation || "Faculty"),
+    LV.requestNotice(),
+    h("div", { class: "grid2 fac-top" },
+      card(`Today, ${now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}`, todayRows.length ? `${todayRows.length} class${todayRows.length === 1 ? "" : "es"}` : null,
+        todayRows.length ? h("div", null, todayRows) : none("calendar", r.timetable ? "You have no classes today." : "The timetable is not approved yet.")),
+      h("div", { class: "stack" },
+        LV.summaryCard(),
+        card("Exam duties", upcoming.length ? `${upcoming.length} coming up` : null,
+          h("div", null, upcoming.length ? upcoming.slice(0, 4).map(dutyRow) : none("clipboard", "You have no exam duties at present."),
+            upcoming.length > 4 ? h("details", { class: "fac-more" }, h("summary", null, `${upcoming.length - 4} more`), upcoming.slice(4).map(dutyRow)) : null,
+            past.length ? h("details", { class: "fac-more" }, h("summary", null, `Earlier duties (${past.length})`), past.map(dutyRow)) : null)))),
+    card("My week", r.timetable ? `${r.term.name} · ${r.timetable.status === "final" ? "approved by the HOD" : "published"}` : "Shown when the HOD approves the timetable",
+      h("div", null,
+        h("div", { class: "fac-week" }, tabs, week),
+        h("div", { class: "card-b print-area" }, printHeader(st, `Faculty time table — ${r.teacher.name}`), h("div", { class: "tablewrap" }, entityGrid(st, r.flats, "teacher", r.teacher.id, nm)), signatures(st))),
+      btn("Print", "printer", () => { document.body.classList.add("faculty-print"); window.print(); document.body.classList.remove("faculty-print"); }, "sm")),
   );
 }
 

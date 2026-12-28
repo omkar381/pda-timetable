@@ -115,6 +115,38 @@ function balanceCards(accounts) {
   }));
 }
 
+/* ---- the teachers' own pages: the everyday leave types first, whole words instead of office codes */
+const MAIN_TYPES = ["CL", "EL", "ML", "RH"];
+const plural = (k, one, many = one + "s") => `${n(k)} ${k === 1 ? one : many}`;
+const yearText = (y) => String(y || "").replace(/^CY/, "Year ").replace(/^AY/, "Academic year ").replace(/^FY/, "Financial year ");
+const nameList = (xs) => (xs.length > 2 ? `${xs.slice(0, 2).join(", ")} and ${xs.length - 2} more` : xs.join(" and "));
+const periodText = (t) => String(t || "").replace(/^P(?=[IVX0-9])/, "Period ");
+/** The types a teacher uses most, and every other one in which something is waiting, used or credited by the office. */
+function splitTypes(accounts) {
+  const now = accounts.filter((a) => !a.next);
+  const main = (a) => MAIN_TYPES.includes(a.code) || a.pending > 0 || a.used > 0 || a.upcoming > 0 || (["CO", "SCL", "AL"].includes(a.code) && a.available > 0);
+  const first = now.filter(main);
+  return first.length ? [first, accounts.filter((a) => !first.includes(a))] : [accounts, []];
+}
+function balanceRows(accounts) {
+  return h("div", { class: "fac-bal" }, accounts.map((a) => {
+    const given = a.allocated + a.carried + a.adjusted;
+    return h("div", null, h("div", { class: "nm" }, h("b", null, a.name), h("span", null, a.uses_balance
+      ? [`${n(a.used)} used of ${n(given)}`, a.pending ? `${n(a.pending)} waiting for approval` : null, a.upcoming ? `${n(a.upcoming)} coming up` : null, yearText(a.year)].filter(Boolean).join(" · ")
+      : `${a.paid ? "Not taken from any balance" : "Without pay"} · ${yearText(a.year)}`)),
+    h("div", { class: "left" }, a.uses_balance ? [h("b", null, n(a.available)), a.available === 1 ? " day left" : " days left"] : [h("b", null, n(a.used)), a.used === 1 ? " day taken" : " days taken"]));
+  }));
+}
+function balances(accounts) {
+  if (!accounts.length) return h("div", { class: "card-b muted" }, "No leave types are open yet.");
+  const [first, rest] = splitTypes(accounts);
+  return h("div", null, balanceRows(first), rest.length ? h("details", { class: "fac-more" }, h("summary", null, `Other leave types (${rest.length})`), balanceRows(rest)) : null);
+}
+/** One line of a list: when, what, and what can be done about it. */
+const facRow = (x, extra, right) => h("div", { class: "fac-row" },
+  h("div", { class: "when" }, h("b", null, `${x.info.day ? x.info.day + ", " : ""}${fmtD(x.date)}`), h("span", null, [x.info.time, periodText(x.info.periods_text)].filter(Boolean).join(" · "))),
+  h("div", { class: "what" }, h("b", null, x.label), h("span", null, [x.sections, x.info.rooms_text].filter(Boolean).join(" · ")), extra ? h("span", null, extra) : null), right);
+
 /* ------------------------------------------------------------------ notifications bell */
 let NOTE = { unread: 0, items: [], lastId: null };
 let pollTimer = null;
@@ -235,7 +267,7 @@ async function viewTeacher() {
   U.setCrumbs([{ label: "Take a leave" }]);
   const [r, covers, reqs] = await Promise.all([U.api("GET", "/api/leave/me"), U.api("GET", "/api/leave/me/covers").catch(() => []), U.api("GET", "/api/leave/me/requests").catch(() => ({ received: [], sent: [] }))]);
   let filter = "open";
-  const mail = h("input", { type: "email", value: r.email || "", placeholder: "name@example.com", style: "min-width:260px" });
+  const mail = h("input", { type: "email", value: r.email || "", placeholder: "name@example.com", class: "grow", "aria-label": "E-mail address" });
   const saveMail = () => U.guarded(async () => { await U.api("PUT", "/api/leave/me/email", { email: mail.value.trim() }); U.toast("E-mail address saved."); });
   const list = h("div");
   const drawList = () => {
@@ -243,34 +275,30 @@ async function viewTeacher() {
       : filter === "approved" ? a.status === "approved" : !["pending", "clarification", "approved"].includes(a.status)));
     list.replaceChildren(apps.length ? h("div", { class: "lv-list" }, apps.map((a) => h("a", { class: "lv-item", href: `#/leave/my/${a.id}` },
       h("div", { class: "l1" }, h("b", null, a.type_name), status(a)),
-      h("div", { class: "l2" }, icon("calendar", 14), fmtRange(a), h("span", { class: "muted" }, ` · ${n(a.days)} day${a.days === 1 ? "" : "s"}`)),
+      h("div", { class: "l2" }, icon("calendar", 14), fmtRange(a), h("span", { class: "muted" }, ` · ${plural(a.days, "day")}`)),
       a.status === "clarification" ? h("div", { class: "l3 warn-txt" }, "The HOD has a question — open to answer") : null,
       a.ref_no ? h("div", { class: "l3 muted small" }, `Order ${a.ref_no}`) : null)))
-      : h("div", { class: "empty-state" }, icon("calendar", 28), h("div", null, "No applications here.")));
+      : h("div", { class: "fac-none" }, icon("calendar", 18), filter === "open" ? "You have no leave waiting or coming up." : "Nothing here."));
   };
-  const seg = h("div", { class: "seg" }, [["open", "Current"], ["approved", "Approved"], ["other", "Rejected / withdrawn"], ["all", "All"]].map(([k, l]) =>
+  const seg = h("div", { class: "seg" }, [["open", "Current"], ["approved", "Approved"], ["other", "Not approved"], ["all", "All"]].map(([k, l]) =>
     h("button", { class: k === filter ? "on" : "", onclick: (e) => { filter = k; seg.querySelectorAll("button").forEach((b) => b.classList.remove("on")); e.target.classList.add("on"); drawList(); } }, l)));
   drawList();
   M.replaceChildren(
-    U.pageHead("Take a leave", `${r.staff.name} · ${r.staff.designation || ""} · ${r.staff.department || ""}`,
+    U.pageHead("Take a leave", null,
       r.types.length ? [U.btn("Apply for leave", "plus", () => (location.hash = "#/leave/new"), "primary")] : []),
     r.types.length ? null : U.callout("Leave applications are not open yet: the office has not verified the leave rules. Please apply on paper until then.", "warn", "alert"),
     ...requestCards(reqs, viewTeacher),
-    covers.length ? U.card("Classes I must take", "Arranged for colleagues who are on leave", table(["Date", "Time", "Class / duty", "Section(s)", "Room", "For"], covers.map((x) => h("tr", null,
-      h("td", null, h("b", null, fmtD(x.date)), h("div", { class: "small muted" }, x.info.day || "")), h("td", null, x.info.periods_text || "", h("div", { class: "small muted" }, x.info.time || "")),
-      h("td", null, x.label), h("td", null, x.sections), h("td", null, x.info.rooms_text || ""), h("td", null, x.absent_name))))) : null,
-    U.card("My leave balance", "Leave is deducted only when it is approved", h("div", { class: "card-b" }, balanceCards(r.accounts))),
-    U.card("My applications", null, h("div", { class: "card-b stack" }, seg, list)),
-    U.card("My e-mail address", "Leave decisions and class arrangements are sent here", h("div", { class: "card-b row" }, mail, U.btn("Save", "check", saveMail))),
+    covers.length ? U.card("Classes you are taking", "For colleagues who are on leave", h("div", null, covers.map((x) => facRow(x, `For ${x.absent_name}`)))) : null,
+    h("div", { class: "grid2 fac-top" },
+      U.card("My applications", null, h("div", { class: "card-b stack" }, seg, list)),
+      U.card("My leave balance", "Days are deducted only after approval", balances(r.accounts))),
     h("div", { class: "grid2" },
-      U.card("Holidays ahead", null, h("div", { class: "card-b" }, r.holidays.length ? h("ul", { class: "lv-plain" }, r.holidays.map((x) => h("li", null, h("b", null, fmtD(x.date)), ` — ${x.name}`))) : h("span", { class: "muted" }, "None entered."))),
-      U.card("Restricted periods", "Exams and other periods when leave is limited", h("div", { class: "card-b" }, r.blackouts.length ? h("ul", { class: "lv-plain" }, r.blackouts.map((x) => h("li", null, h("b", null, `${fmtD(x.start)} – ${fmtD(x.end)}`), ` — ${x.name} `, U.badge(x.mode === "block" ? "No leave" : "HOD decides", x.mode === "block" ? "bad" : "warn")))) : h("span", { class: "muted" }, "None.")))),
+      U.card("Holidays and exam periods", null, h("div", { class: "card-b" },
+        r.holidays.length ? h("ul", { class: "lv-plain" }, r.holidays.map((x) => h("li", null, h("b", null, fmtD(x.date)), ` — ${x.name}`))) : h("span", { class: "muted" }, "No holidays entered."),
+        r.blackouts.length ? h("div", { style: "margin-top:10px" }, h("b", null, "Leave is limited on these dates"), h("ul", { class: "lv-plain" }, r.blackouts.map((x) => h("li", null, h("b", null, `${fmtD(x.start)} – ${fmtD(x.end)}`), ` — ${x.name} `, U.badge(x.mode === "block" ? "No leave" : "HOD decides", x.mode === "block" ? "bad" : "warn"))))) : null)),
+      U.card("My e-mail address", r.email ? "Leave messages are also sent here" : "Add it if you want leave messages by e-mail too", h("div", { class: "card-b row" }, mail, U.btn("Save", "check", saveMail)))),
   );
 }
-
-const reqClass = (x) => [h("td", null, h("b", null, fmtD(x.date)), h("div", { class: "small muted" }, x.info.day || "")),
-  h("td", null, x.info.periods_text || "", h("div", { class: "small muted" }, x.info.time || "")),
-  h("td", null, x.label, h("div", { class: "small muted" }, [x.sections, x.info.rooms_text].filter(Boolean).join(" · ")))];
 
 /** Requests from colleagues (answer) and my own requests (state). */
 function requestCards({ received, sent }, reload) {
@@ -289,18 +317,25 @@ function requestCards({ received, sent }, reload) {
   const by = new Map();
   for (const x of asked) by.set(x.asker_name, [...(by.get(x.asker_name) || []), x]);
   const out = [];
-  for (const [who, xs] of by) out.push(U.card(`${who} asks you to take ${xs.length} class${xs.length === 1 ? "" : "es"}`, xs[0].message || "You are free at these times.",
-    h("div", null, table(["Date", "Time", "Class / duty", ""], xs.map((x) => h("tr", null, reqClass(x),
-      h("td", null, h("div", { class: "row end" }, U.btn("Accept", "check", () => reply([x.id], true), "sm primary"), U.btn("Decline", null, () => reply([x.id], false), "sm")))))),
-    xs.length > 1 ? h("div", { class: "card-b row end" }, U.btn(`Accept all ${xs.length}`, "check", () => reply(xs.map((x) => x.id), true), "primary"), U.btn("Decline all", null, () => reply(xs.map((x) => x.id), false))) : null)));
-  if (promised.length) out.push(U.card("Classes I have agreed to take", "The leave is not approved yet; you will be told when it is", table(["Date", "Time", "Class / duty", "For", ""], promised.map((x) => h("tr", null, reqClass(x), h("td", null, x.asker_name),
-    h("td", null, h("div", { class: "row end" }, U.btn("I cannot after all", null, () => reply([x.id], false), "sm"))))))));
+  for (const [who, xs] of by) out.push(U.card(`${who} asks you to take ${xs.length === 1 ? "a class" : `${xs.length} classes`}`, xs[0].message || "You are free at this time. You may accept or decline.",
+    h("div", null, xs.map((x) => facRow(x, null, h("div", { class: "row" }, U.btn("Accept", "check", () => reply([x.id], true), "primary"), U.btn("Decline", null, () => reply([x.id], false))))),
+      xs.length > 1 ? h("div", { class: "card-b row end" }, U.btn(`Accept all ${xs.length}`, "check", () => reply(xs.map((x) => x.id), true), "primary"), U.btn("Decline all", null, () => reply(xs.map((x) => x.id), false))) : null)));
+  if (promised.length) out.push(U.card("Classes you agreed to take", "The leave is not approved yet. You will be told when it is.",
+    h("div", null, promised.map((x) => facRow(x, `For ${x.asker_name}`, U.btn("I cannot after all", null, () => reply([x.id], false), "sm"))))));
   if (sent.length) {
     const lab = { asked: ["Waiting for an answer", "info"], accepted: ["Agreed", "ok"], declined: ["Declined", "bad"] };
-    const days = [...new Set(sent.map((x) => x.date))].sort();
-    out.push(U.card("My requests to colleagues", "Not applied for yet", table(["Date", "Time", "Class / duty", "Asked", "Answer"], sent.map((x) => h("tr", null, reqClass(x), h("td", null, x.colleague_name),
-      h("td", null, U.badge(lab[x.status][0], lab[x.status][1], true), x.reply ? h("div", { class: "small muted" }, x.reply) : null)))),
-    U.btn("Continue the application", "chevronRight", () => (location.hash = `#/leave/new/${days[0]}/${days[days.length - 1]}`), "sm primary")));
+    const runs = []; // one line for each leave: dates that follow each other (a weekend may lie between)
+    for (const x of [...sent].sort((a, b) => (a.date < b.date ? -1 : 1))) {
+      const run = runs[runs.length - 1];
+      if (run && (new Date(x.date) - new Date(run[run.length - 1].date)) / 86400000 <= 3) run.push(x); else runs.push([x]);
+    }
+    out.push(U.card("Leave you have started", "Not sent to the HOD yet", h("div", null, runs.map((xs) => {
+      const from = xs[0].date, to = xs[xs.length - 1].date;
+      return h("div", { class: "fac-row" },
+        h("div", { class: "when" }, h("b", null, from === to ? `${xs[0].info.day ? xs[0].info.day + ", " : ""}${fmtD(from)}` : `${fmtD(from)} – ${fmtD(to)}`)),
+        h("div", { class: "what" }, xs.map((x) => h("div", null, U.badge(lab[x.status][0], lab[x.status][1], true), ` ${x.colleague_name}`, h("span", null, ` ${x.label}${x.reply ? ` · “${x.reply}”` : ""}`)))),
+        U.btn("Continue", "chevronRight", () => (location.hash = `#/leave/new/${from}/${to}`)));
+    }))));
   }
   return out;
 }
@@ -315,21 +350,34 @@ async function viewRequests() {
     ...(cards.length ? cards : [U.card(null, null, h("div", { class: "empty-state" }, icon("users", 28), h("div", null, "No class requests at present.")))]));
 }
 
+/** On the timetable page: shown only while a colleague is waiting for an answer. */
+export function requestNotice() {
+  const box = h("div", { hidden: true });
+  U.api("GET", "/api/leave/me/requests").then((q) => {
+    const asked = q.received.filter((x) => x.status === "asked");
+    if (!asked.length) return;
+    const who = [...new Set(asked.map((x) => x.asker_name))];
+    box.hidden = false;
+    box.replaceChildren(h("div", { class: "callout" }, icon("users", 18),
+      h("div", { class: "grow" }, h("b", null, nameList(who)), ` asked you to take ${asked.length === 1 ? "a class" : `${asked.length} classes`}.`),
+      U.btn("See and answer", "chevronRight", () => (location.hash = "#/leave/requests"), "primary")));
+  }).catch(() => {});
+  return box;
+}
+
 // A small card for the faculty "My timetable" dashboard.
 export function summaryCard() {
-  const box = h("div", { class: "card-b" }, h("span", { class: "spinner" }));
-  const c = U.card("My leave", null, box, U.btn("Take a leave", "chevronRight", () => (location.hash = "#/leave"), "sm primary"));
+  const box = h("div", null, h("div", { class: "card-b" }, h("span", { class: "spinner" })));
+  const c = U.card("My leave", "Days left", box, U.btn("Take a leave", "chevronRight", () => (location.hash = "#/leave"), "primary"));
   U.api("GET", "/api/leave/me").then((r) => {
-    U.api("GET", "/api/leave/me/requests").then((q) => { const k = q.received.filter((x) => x.status === "asked").length;
-      if (k) box.prepend(h("div", { class: "callout warn", style: "margin-bottom:10px" }, h("div", { class: "grow" }, h("b", null, `${k} class request${k === 1 ? "" : "s"} waiting for your answer`)), U.btn("Answer", "chevronRight", () => (location.hash = "#/leave/requests"), "sm"))); }).catch(() => {});
     const pend = r.apps.filter((a) => ["pending", "clarification"].includes(a.status));
     const next = r.apps.filter((a) => a.status === "approved" && a.end >= todayISO()).sort((a, b) => (a.start < b.start ? -1 : 1));
-    box.replaceChildren(
-      h("div", { class: "lv-mini" }, r.accounts.filter((a) => a.uses_balance && !a.next).map((a) => h("span", { class: "chip" }, h("b", null, a.code), ` ${n(a.available)}`))),
-      pend.length ? h("div", { class: "small", style: "margin-top:8px" }, h("b", null, `${pend.length} pending: `), pend.map((a) => `${a.type_code} ${fmtRange(a)}`).join(" · ")) : null,
-      next.length ? h("div", { class: "small", style: "margin-top:4px" }, h("b", null, "Approved ahead: "), next.slice(0, 3).map((a) => `${a.type_code} ${fmtRange(a)}`).join(" · ")) : null,
-      !pend.length && !next.length ? h("div", { class: "small muted", style: "margin-top:8px" }, "No pending or upcoming leave.") : null);
-  }).catch(() => box.replaceChildren(h("span", { class: "muted small" }, "Leave details are not available.")));
+    const line = (a, text) => h("div", null, h("a", { href: `#/leave/my/${a.id}` }, `${a.type_name}, ${fmtRange(a)}`), h("span", { class: "muted" }, ` — ${text}`));
+    const news = [...pend.map((a) => line(a, a.status === "clarification" ? "the HOD has a question for you" : `waiting for the ${STAGE[a.stage_name] || "HOD"}`)), ...next.slice(0, 3).map((a) => line(a, "approved"))];
+    const [first] = splitTypes(r.accounts);
+    box.replaceChildren(news.length ? h("div", { class: "card-b", style: "display:grid;gap:4px" }, news) : null,
+      h("div", { class: "fac-left" }, first.filter((a) => a.uses_balance).map((a) => h("div", null, h("b", null, n(a.available)), h("span", null, a.name)))));
+  }).catch(() => box.replaceChildren(h("div", { class: "card-b muted" }, "Leave details are not available.")));
   return c;
 }
 
@@ -342,12 +390,13 @@ async function viewMyApp(id) {
   const q = [...a.history].reverse().find((x) => x.action === "clarification");
   const rej = [...a.history].reverse().find((x) => x.action === "rejected" || x.action === "cancelled");
   M.replaceChildren(
-    U.pageHead(a.type_name, `${fmtRange(a)} · ${n(a.days)} day(s)`, [
+    U.pageHead(a.type_name, `${fmtRange(a)} · ${plural(a.days, "day")}`, [
       a.status === "clarification" ? U.btn("Correct & resubmit", "undo", () => viewApply({ mode: "self", existing: a }), "primary") : null,
       ["pending", "clarification"].includes(a.status) ? U.btn("Withdraw", "x", async () => {
         if (await U.confirmBox("Withdraw this leave application?", "Withdraw", true)) U.guarded(async () => { await U.api("POST", `/api/leave/me/apps/${id}/withdraw`); U.toast("Application withdrawn."); viewMyApp(id); });
       }, "danger") : null], [status(a)]),
     a.status === "clarification" && q ? U.callout(h("span", null, h("b", null, "The HOD asks: "), q.comment), "warn", "info") : null,
+    a.status === "pending" ? U.callout(`Sent to the ${STAGE[a.stage_name] || "HOD"}. There is nothing more for you to do; you will see the decision here and under the bell.`, "", "clock") : null,
     ["rejected", "cancelled"].includes(a.status) && rej ? U.callout(h("span", null, h("b", null, a.status === "rejected" ? "Reason for rejection: " : "Reason for cancellation: "), rej.comment), "bad", "alert") : null,
     h("div", { class: "grid2" },
       U.card("Application", a.ref_no ? `Order ${a.ref_no}` : `No. LA-${String(a.id).padStart(5, "0")}`, h("div", { class: "card-b" }, kv([
@@ -355,7 +404,13 @@ async function viewMyApp(id) {
         ["Reason", a.reason], ["Contact", a.contact || "—"], ["Applied", U.fmtTime(a.created_at)],
         ["Approval", a.chain.map((s) => STAGE[s]).join(" → ")]]))),
       U.card("Documents", a.status === "approved" ? "Your sanction order — preview, download or print" : null, h("div", { class: "card-b" }, fileRows(a.files, "/api/leave/me/files")))),
-    a.substitutes.length ? U.card("Classes during the leave", null, subsTable(a, false)) : null,
+    a.substitutes.length ? U.card("Classes during the leave", null, h("div", null, a.substitutes.map((x) => {
+      let info = {};
+      try { info = JSON.parse(x.info || "{}"); } catch { info = {}; }
+      const i = (a.impact || []).find((y) => y.date === x.date && y.period === x.period) || {};
+      return facRow({ date: x.date, label: x.label, sections: x.sections, info: { ...i, ...info } }, null,
+        x.substitute_name ? h("div", { class: "by" }, h("b", null, x.substitute_name), h("span", null, x.status === "confirmed" ? "will take it" : x.source === "agreed" ? "has agreed" : "proposed")) : U.badge(x.status === "unfilled" ? "No free teacher" : "HOD will arrange", "warn", true));
+    }))) : null,
     U.card("Progress", null, h("div", { class: "card-b" }, timeline(a.history))),
   );
 }
@@ -366,7 +421,7 @@ async function viewApply({ mode, existing = null, when = null }) {
   U.setNav(mode === "office" ? "leave-apply" : "leave");
   U.renderSide();
   U.setCrumbs(mode === "office" ? [{ label: "Leave", href: "#/leave" }, { label: "Enter an application" }] : [{ label: "Take a leave", href: "#/leave" }, { label: existing ? "Correct & resubmit" : "Apply" }]);
-  let types = [], staff = null, accounts = [];
+  let types = [], accounts = [];
   const teacherSel = h("select");
   if (mode === "office") {
     const [list, ts] = await Promise.all([U.api("GET", "/api/leave/staff"), U.api("GET", "/api/leave/types")]);
@@ -375,7 +430,6 @@ async function viewApply({ mode, existing = null, when = null }) {
   } else {
     const r = await U.api("GET", "/api/leave/me");
     types = r.types;
-    staff = r.staff;
     accounts = r.accounts;
   }
   if (!types.length) {
@@ -383,7 +437,11 @@ async function viewApply({ mode, existing = null, when = null }) {
     return;
   }
   const e0 = existing || when || {};
-  const tsel = h("select", null, types.map((t) => h("option", { value: t.code, selected: t.code === e0.type_code }, `${t.name} (${t.code})`)));
+  const self = mode === "self";
+  const topt = (t) => h("option", { value: t.code, selected: t.code === e0.type_code }, `${t.name} (${t.code})`);
+  const firstCodes = splitTypes(accounts)[0].map((a) => a.code);
+  const often = self ? types.filter((t) => firstCodes.includes(t.code)) : types, seldom = types.filter((t) => !often.includes(t));
+  const tsel = h("select", null, often.length && seldom.length ? [h("optgroup", { label: "Used most" }, often.map(topt)), h("optgroup", { label: "Other leave" }, seldom.map(topt))] : types.map(topt));
   const tomorrow = new Date(Date.now() + 86400000);
   const from = h("input", { type: "date", value: e0.start || iso(tomorrow) });
   const to = h("input", { type: "date", value: e0.end || iso(tomorrow) });
@@ -398,7 +456,9 @@ async function viewApply({ mode, existing = null, when = null }) {
   const askNote = h("input", { type: "text", maxlength: 300, placeholder: "Message to the colleagues (optional)", class: "grow" });
   const picks = {}; // class -> colleague chosen in the list
   let cov = null; // who was asked and who agreed (teachers only)
-  const submit = U.btn(existing ? "Resubmit application" : "Submit application", "check", () => send(), "primary");
+  const why = h("div", { class: "fac-why", role: "status" }); // what is still needed before the application can be sent
+  const halfField = h("div", { class: "field" }, h("span", { class: "small", style: "font-weight:600" }, self ? "Full day or half day" : "Duration"), halfBox);
+  const submit = U.btn(self ? (existing ? "Send again to the HOD" : "Send to the HOD") : existing ? "Resubmit application" : "Submit application", "check", () => send(), "primary");
   submit.disabled = true;
   const subs = {};
   for (const s of e0.substitutes || []) if (s.substitute_key) subs[`${s.date}|${s.period}`] = s.substitute_key;
@@ -415,13 +475,24 @@ async function viewApply({ mode, existing = null, when = null }) {
     const w = JSON.stringify([from.value, to.value, half]);
     if (w !== shown) { shown = w; loadCover(); }
     const c = t?.config || {};
-    hint.replaceChildren(t?.description || "", h("br"),
-      [c.max_at_a_time ? `At most ${c.max_at_a_time} day(s) at a time` : null, c.min_notice_days ? `${c.min_notice_days} day(s) notice` : null,
+    const rules = [c.max_at_a_time ? `At most ${c.max_at_a_time} day(s) at a time` : null, c.min_notice_days ? `${self ? "apply at least " : ""}${c.min_notice_days} day(s) ${self ? "before" : "notice"}` : null,
         c.backdate_days ? `may be applied up to ${c.backdate_days} day(s) late` : null, c.half_day ? "half day allowed" : null,
         c.doc_after_days !== null && c.doc_after_days !== undefined ? `document: ${c.doc_label || "supporting document"}${c.doc_after_days ? ` (over ${c.doc_after_days} day(s))` : ""}` : null,
         { working: "holidays and weekly offs are not counted", sandwich: "holidays between leave days are counted", calendar: "every calendar day is counted" }[c.count],
-        `approval: ${(c.chain || ["hod"]).map((s) => STAGE[s]).join(" → ")}`].filter(Boolean).join(" · "));
+        `approval: ${(c.chain || ["hod"]).map((s) => STAGE[s]).join(" → ")}`].filter(Boolean);
+    if (!self) { hint.replaceChildren(t?.description || "", h("br"), rules.join(" · ")); return; }
+    halfField.hidden = !(c.half_day && single);
+    const wasOpen = hint.querySelector("details")?.open;
+    hint.replaceChildren(h("div", null, t?.description || ""),
+      h("details", { open: !!wasOpen }, h("summary", null, "Rules for this leave"), h("ul", { class: "lv-plain" }, rules.map((x) => h("li", null, x[0].toUpperCase() + x.slice(1).replace(/([0-9.]+) day\(s\)/g, (m, k) => plural(+k, "day")))))));
+    const needsDoc = c.doc_after_days !== null && c.doc_after_days !== undefined;
+    docLabel.textContent = needsDoc ? c.doc_label || "Supporting document" : "Supporting documents (optional)";
+    if (needsDoc) more.open = true;
   };
+  const docLabel = h("span", null, "Supporting documents");
+  const contactField = h("label", { class: "field" }, "Contact during leave", contact);
+  const filesField = h("label", { class: "field" }, docLabel, files, h("small", null, `PDF, JPG or PNG, up to 5 MB each.${existingFiles ? ` ${existingFiles} already attached.` : ""}`));
+  const more = h("details", { class: "fac-opt", open: !!(e0.contact || existingFiles) }, h("summary", null, "Contact number and documents"), h("div", { class: "stack" }, contactField, filesField));
   const body = () => ({ type_code: tsel.value, start: from.value, end: to.value || from.value, half, reason: reason.value, contact: contact.value, substitutes: subs });
   let timer = null, seq = 0, last = null;
   const refresh = () => { clearTimeout(timer); timer = setTimeout(doPreview, 300); };
@@ -444,6 +515,19 @@ async function viewApply({ mode, existing = null, when = null }) {
   };
   const drawSummary = (r) => {
     const acc = r.account;
+    if (self) {
+      const have = acc ? acc.available + (existing && existing.type_code === r.type.code ? existing.days : 0) : 0;
+      const errs = r.errors.filter((x) => !needReason(x)); // an empty reason is not a mistake yet; the line beside the button asks for it
+      summary.replaceChildren(
+        !r.days ? null : h("p", { class: "fac-sum" }, h("b", null, `${plural(r.days, "day")} of ${r.type.name}`), h("span", null, r.type.uses_balance && acc && r.after !== null
+          ? `You have ${plural(have, "day")} now and ${n(r.after)} after approval.` : r.type.paid ? "Not taken from any balance." : "This leave is without pay.")),
+        r.breakdown.length > 1 ? h("div", { class: "lv-days" }, r.breakdown.slice(0, 62).map((d) => h("span", { class: "lv-day" + (d.counted ? " on" : "") + (d.off ? " off" : ""), title: d.off || "" },
+          `${+d.date.slice(8)} ${MONTHS[+d.date.slice(5, 7) - 1]}`, d.off ? h("small", null, ` ${d.off}`) : null))) : null,
+        errs.length ? h("ul", { class: "issues" }, errs.map((x) => h("li", { class: "error" }, icon("alert", 15), h("span", null, x)))) : null,
+        r.warnings.length ? h("ul", { class: "issues" }, r.warnings.map((x) => h("li", { class: "warning" }, icon("info", 15), h("span", null, x)))) : null);
+      paintSubmit();
+      return;
+    }
     summary.replaceChildren(
       h("div", { class: "lv-sum-grid" },
         h("div", null, h("div", { class: "l" }, "Requested"), h("div", { class: "v" }, `${n(r.days)} day${r.days === 1 ? "" : "s"}`)),
@@ -456,10 +540,24 @@ async function viewApply({ mode, existing = null, when = null }) {
       r.warnings.length ? h("ul", { class: "issues" }, r.warnings.map((x) => h("li", { class: "warning" }, icon("info", 15), h("span", null, x)))) : null,
       r.ok ? h("div", { class: "ok-txt small" }, icon("check", 14), " No policy problems. The leave is deducted only after approval.") : null,
     );
-    submit.disabled = !r.ok || (mode === "self" && !(cov && (cov.ready || !cov.required)));
+    submit.disabled = !r.ok;
     if (mode === "office") drawSubs(r.impact || [], r.timetable);
   };
-  const paintSubmit = () => { submit.disabled = !last?.ok || !(cov && (cov.ready || !cov.required)); };
+  const needReason = (x) => !reason.value.trim() && x.startsWith("Write the reason");
+  const paintSubmit = () => {
+    submit.disabled = !last?.ok || !(cov && (cov.ready || !cov.required));
+    const ready = !submit.disabled;
+    const bad = (last?.errors || []).filter((x) => !needReason(x));
+    const names = cov ? [...new Set(cov.slots.filter((x) => x.state === "waiting").flatMap((x) => x.requests.filter((q) => q.status === "asked").map((q) => q.colleague_name)))] : [];
+    const todo = cov ? cov.slots.filter((x) => x.state === "todo").length : 0;
+    const text = !last || !cov ? "" : ready ? "Everything is ready."
+      : bad.length ? "Please check the point marked in red above."
+      : cov.required && todo ? `Next: ask a colleague for ${todo === 1 ? "one class" : `${todo} classes`}.`
+      : cov.required && !cov.ready && names.length ? `Waiting for ${nameList(names)} to accept. You may close this page; your requests stay.`
+      : (last.errors || []).some(needReason) ? "Next: write the reason." : "";
+    why.replaceChildren(ready ? icon("check", 15) : null, text);
+    why.classList.toggle("ok", ready);
+  };
   let cseq = 0, sig = "";
   const range = () => ({ start: from.value, end: to.value || from.value, half });
   const loadCover = async (quiet = false) => {
@@ -482,7 +580,7 @@ async function viewApply({ mode, existing = null, when = null }) {
   };
   const ask = (items) => U.guarded(async () => {
     const r = await U.api("POST", "/api/leave/me/cover/ask", { ...range(), items, message: askNote.value, app_id: existing?.id ?? null });
-    U.toast(`${r.asked} request(s) sent.` + (r.skipped.length ? ` Not sent: ${r.skipped.join("; ")}.` : ""), !!r.skipped.length);
+    U.toast(`${plural(r.asked, "request")} sent.` + (r.skipped.length ? ` Not sent: ${r.skipped.join("; ")}.` : ""), !!r.skipped.length);
     cov = r.cover;
     sig = JSON.stringify(cov);
     drawCover();
@@ -507,9 +605,9 @@ async function viewApply({ mode, existing = null, when = null }) {
       const no = x.requests.filter((q) => q.status === "declined");
       const open = x.free.filter((f) => !live.some((q) => q.colleague_key === f.key));
       const sel = h("select", { "aria-label": `Colleague for ${x.day} ${x.periods_text}`, onchange: (e) => (picks[k] = e.target.value) }, open.map((f) =>
-        h("option", { value: f.key, selected: picks[k] === f.key }, `${f.name}${f.basis ? ` · ${f.basis.replace("Teaches the ", "").replace("Free teacher", "free")}` : ""} · ${f.load} period(s) that day`)));
+        h("option", { value: f.key, selected: picks[k] === f.key }, `${f.name} — ${f.load ? `${plural(f.load, "period")} that day` : "no classes that day"}${f.basis && f.basis !== "Free teacher" ? `, ${f.basis.toLowerCase()}` : ""}`)));
       return h("div", { class: "lv-cov" + (x.state === "agreed" ? " done" : "") },
-        h("div", null, h("b", null, `${x.day} ${fmtD(x.date)} · ${x.periods_text}`), h("div", { class: "small muted" }, `${x.time} · ${x.label}${x.sections_text ? " · " + x.sections_text : ""}${x.rooms_text ? " · " + x.rooms_text : ""}`)),
+        h("div", null, h("b", null, `${x.day}, ${fmtD(x.date)} · ${x.time}`), h("div", { class: "small muted" }, `${periodText(x.periods_text)} · ${x.label}${x.sections_text ? " · " + x.sections_text : ""}${x.rooms_text ? " · " + x.rooms_text : ""}`)),
         h("div", { class: "stack", style: "gap:6px" },
           x.state === "agreed" ? h("div", null, U.badge("Agreed", "ok", true), " ", h("b", null, yes?.colleague_name || "")) : null,
           x.state === "past" ? h("span", { class: "small muted" }, "This date is over; the HOD records who took the class.") : null,
@@ -522,12 +620,12 @@ async function viewApply({ mode, existing = null, when = null }) {
             U.btn(live.length ? "Ask another" : "Ask", null, () => ask([{ date: x.date, period: x.period, key: picks[k] }]), "sm")) : null));
     });
     subsBox.replaceChildren(
-      h("div", { class: "row", style: "margin-bottom:8px" }, h("b", null, `${cov.agreed} of ${cov.total} class(es) agreed`),
-        cov.ready ? U.badge("You can apply", "ok", true) : cov.required ? U.badge(`${cov.open} still open`, "warn", true) : null),
-      h("p", { class: "small muted", style: "margin:0 0 8px" }, cov.required
-        ? "These classes would be missed. Ask a colleague for each one; the list shows only teachers who are free at that time, the most suitable first. You can apply when every class has a teacher who agreed."
-        : "These classes would be missed. You may ask colleagues who are free at that time; the HOD arranges the rest."),
-      todo.length > 1 ? h("div", { class: "row", style: "margin-bottom:8px" }, askNote, U.btn(`Ask the chosen colleagues for all ${todo.length} classes`, null, () => ask(todo.map((x) => ({ date: x.date, period: x.period, key: picks[`${x.date}|${x.period}`] }))), "sm primary"))
+      h("div", { class: "row", style: "margin-bottom:8px" }, h("b", null, cov.agreed === cov.total ? (cov.total === 1 ? "A colleague has agreed" : `All ${cov.total} classes are taken care of`) : cov.ready ? "The HOD will arrange the classes that are left" : cov.agreed ? `${cov.agreed} of ${cov.total} classes agreed` : plural(cov.total, "class", "classes")),
+        cov.ready && cov.agreed === cov.total ? U.badge("Done", "ok", true) : null),
+      cov.ready ? null : h("p", { class: "small muted", style: "margin:0 0 8px" }, cov.required
+        ? "Choose a colleague and press Ask. Only teachers who are free at that time are shown. When they accept, you can send the application."
+        : "You may ask a colleague who is free at that time. The HOD arranges the rest."),
+      todo.length > 1 ? h("div", { class: "row", style: "margin-bottom:8px" }, askNote, U.btn(`Ask for all ${todo.length} classes`, null, () => ask(todo.map((x) => ({ date: x.date, period: x.period, key: picks[`${x.date}|${x.period}`] }))), "sm primary"))
         : todo.length ? h("div", { class: "row", style: "margin-bottom:8px" }, askNote) : null,
       h("div", { class: "lv-subs" }, rows));
   };
@@ -554,7 +652,7 @@ async function viewApply({ mode, existing = null, when = null }) {
       if (existing) {
         await U.api("POST", `/api/leave/me/apps/${existing.id}/resubmit?revision=${existing.revision}`, fd, true);
         U.toast("Corrected application sent to the HOD.");
-        location.hash = `#/leave/my/${existing.id}`;
+        await viewMyApp(existing.id); // the form was opened on the page of this application, so its address does not change
       } else if (mode === "office") {
         fd.append("teacher", teacherSel.value);
         const r = await U.api("POST", "/api/leave/apply", fd, true);
@@ -576,28 +674,37 @@ async function viewApply({ mode, existing = null, when = null }) {
     drawHalf();
     refresh();
   });
-  M.replaceChildren(
-    U.pageHead(existing ? "Correct & resubmit" : "Apply for leave", mode === "office" ? "Entered by the office for a faculty member (e.g. from a paper application)." : staff ? `${staff.name} · ${staff.department}` : null),
-    mode === "self" && accounts.length ? h("div", { class: "lv-mini", style: "margin-bottom:10px" }, accounts.filter((a) => a.uses_balance && !a.next).map((a) => h("span", { class: "chip" }, h("b", null, a.code), ` ${n(a.available)} available`))) : null,
+  M.replaceChildren(...(self ? [
+    U.pageHead(existing ? "Correct and send again" : "Apply for leave", null),
+    h("div", { class: "lv-apply" },
+      U.card("Your leave", null, h("div", { class: "card-b stack" },
+        h("label", { class: "field" }, "Leave type", tsel), hint,
+        h("div", { class: "lv-2" }, h("label", { class: "field" }, "From", from), h("label", { class: "field" }, "To", to)),
+        halfField, h("label", { class: "field" }, "Reason", reason), more)),
+      h("div", { class: "stack" },
+        U.card("Classes you will miss", null, h("div", { class: "card-b" }, subsBox)),
+        U.card("Check and send", null, h("div", { class: "card-b stack" }, summary, why, h("div", { class: "row end" }, U.btn("Cancel", null, () => history.back()), submit))))),
+  ] : [
+    U.pageHead(existing ? "Correct & resubmit" : "Apply for leave", "Entered by the office for a faculty member (e.g. from a paper application)."),
     h("div", { class: "lv-apply" },
       U.card("Leave details", null, h("div", { class: "card-b stack" },
-        mode === "office" ? h("label", { class: "field" }, "Faculty member", teacherSel) : null,
+        h("label", { class: "field" }, "Faculty member", teacherSel),
         h("label", { class: "field" }, "Leave type", tsel, hint),
         h("div", { class: "lv-2" }, h("label", { class: "field" }, "From", from), h("label", { class: "field" }, "To", to)),
-        h("div", { class: "field" }, h("span", { class: "small", style: "font-weight:600" }, "Duration"), halfBox),
-        h("label", { class: "field" }, "Reason", reason),
-        h("label", { class: "field" }, "Contact during leave", contact),
-        h("label", { class: "field" }, "Supporting documents", files, h("small", null, `PDF, JPG or PNG, up to 5 MB each.${existingFiles ? ` ${existingFiles} already attached.` : ""}`)))),
+        halfField, h("label", { class: "field" }, "Reason", reason), contactField, filesField)),
       h("div", { class: "stack" },
-        U.card("Classes you will miss", mode === "self" ? "Ask colleagues first" : null, h("div", { class: "card-b" }, subsBox)),
+        U.card("Classes you will miss", null, h("div", { class: "card-b" }, subsBox)),
         U.card("Before you submit", null, h("div", { class: "card-b" }, summary)),
         h("div", { class: "row end" }, U.btn("Cancel", null, () => history.back()), submit))),
-  );
+  ]));
   drawHalf();
   refresh();
 }
 
 /* ------------------------------------------------------------------ office: dashboard */
+const reqClass = (x) => [h("td", null, h("b", null, fmtD(x.date)), h("div", { class: "small muted" }, x.info.day || "")),
+  h("td", null, x.info.periods_text || "", h("div", { class: "small muted" }, x.info.time || "")),
+  h("td", null, x.label, h("div", { class: "small muted" }, [x.sections, x.info.rooms_text].filter(Boolean).join(" · ")))];
 async function viewOffice() {
   const M = U.main; // this page\'s own handle (see guardMain)
   U.setNav("leave");
