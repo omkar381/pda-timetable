@@ -269,14 +269,17 @@ def test_SB09_manual_substitute_validation_and_lock():
     date = next_date()
     i = absent(w, ["T1"], date)["T1"]
     rows = [r for r in w.subs(i)]
-    r0 = rows[0]
     data = w.term_data()
     tt = final_tt(w.tid)
-    # a teacher with a class of their own at that slot
     spans = period_spans(data.settings)
-    s0, e0 = spans[r0["period"]][0], spans[min(len(spans) - 1, r0["period"] + (r0["duration"] or 1) - 1)][1]
-    el = oracle_eligible(data, tt["entries"], [], leave_map(), [], next(t.id for t in data.teachers if t.short == w.key("T1")), r0["date"], s0, e0, "class", False, set())
-    busy = [tid_ for tid_, why in el.items() if why == "own class/lab"]
+    me = next(t.id for t in data.teachers if t.short == w.key("T1"))
+    # an hour of the absence in which a colleague has a class of their own (not every hour of a generated timetable has one)
+    for r0 in rows:
+        s0, e0 = spans[r0["period"]][0], spans[min(len(spans) - 1, r0["period"] + (r0["duration"] or 1) - 1)][1]
+        el = oracle_eligible(data, tt["entries"], [], leave_map(), [], me, r0["date"], s0, e0, "class", False, set())
+        busy = [tid_ for tid_, why in el.items() if why == "own class/lab"]
+        if busy and any(why is None for why in el.values()):
+            break
     assert busy, "scenario needs a busy colleague"
     r = w.su.post(f"/api/leave/apps/{i}/substitute", json={"date": r0["date"], "period": r0["period"], "key": w.key(busy[0])}, headers=H)
     assert r.status_code == 409, f"a colleague with a class at that hour was accepted ({r.status_code})"
