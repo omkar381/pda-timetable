@@ -4,6 +4,7 @@ import * as LV from "./leave.js";
 import * as AN from "./insight.js";
 import * as SEAT from "./seating.js";
 import * as IN from "./inbox.js";
+import * as PH from "./phone.js";
 
 /* ====================================================================== basics */
 const $main = document.getElementById("main");
@@ -255,6 +256,8 @@ LV.init({ api, toast, guarded, modal, confirmBox, prompt, download, btn, pageHea
 const desktop = () => !!window.pywebview;
 IN.init({ api, toast, guarded, confirmBox, btn, pageHead, card, callout, badge, fmtTime, installApp: () => installApp(), isIOS: () => isIOS(), isStandalone: () => isStandalone(), desktop,
   me: () => ME, setNav: (k) => { NAV = k; }, renderSide: () => renderSide(), setCrumbs: (x) => setCrumbs(x), main: $main });
+PH.init({ api, toast, guarded, btn, download, me: () => ME, version: () => VERSION, isPhone: () => isPhone(), isIOS: () => isIOS(), isStandalone: () => isStandalone(), canInstall: () => !!INSTALL_PROMPT || isPhone(), installApp: () => installApp(),
+  route: () => route(), logout: () => logout(), setToken, minutes: (t) => periodMinutes(t), loadDay: () => DAY.load(), saveDay: (x) => DAY.save(x.my, x.leave, x.covers, x.days) });
 AN.init({ api, guarded, btn, pageHead, card, callout, badge, download });
 SEAT.init({ api, toast, guarded, modal, confirmBox, btn, pageHead, card, callout, download, fmtTime, canEdit: () => canEdit() });
 
@@ -452,9 +455,9 @@ async function showPage() {
     const copy = DAY.load();
     const asked = api("GET", "/api/me").then((me) => { ME = me; VERSION = me.version || ""; return "in"; }, (e) => (e.status === 0 ? "offline" : "out"));
     // a sleeping server or a weak signal: after a few seconds the saved day is shown, and the real page follows as soon as the server answers
-    const now = await (copy ? Promise.race([asked, new Promise((done) => setTimeout(() => done("slow"), 5000))]) : asked);
+    const now = await (copy ? Promise.race([asked, new Promise((done) => setTimeout(() => done("slow"), PH.resting() ? 0 : 5000))]) : asked);
     if (now === "slow") asked.then((x) => x !== "offline" && route());
-    if (now === "slow" || now === "offline") return viewOffline(copy, now === "slow");
+    if (now === "slow" || now === "offline") return viewOffline(copy, PH.resting() ? PH.resting().slow : now === "slow");
     if (now === "in") IN.syncPush();
   }
   document.body.classList.remove("nonet");
@@ -464,6 +467,9 @@ async function showPage() {
   renderFoot();
   if (!ME) { wanted(); return viewLogin(); }
   const page = ROUTE_NO, alive = () => page === ROUTE_NO;
+  if (PH.on()) { CTX = null; return PH.show(parts, ME.must_change); } // a teacher on a phone: the phone app (static/phone.js)
+  PH.close();
+  if (!isFaculty()) PH.officeHere();
   try {
     if (ME.must_change) return viewAccount(true);
     if (isFaculty()) {
@@ -508,6 +514,7 @@ async function logout() {
   await api("POST", "/api/logout").catch(() => {});
   setToken(null);
   IN.forget();
+  PH.forget();
   ME = null;
   WANTED = "";
   T = null;
@@ -530,6 +537,7 @@ function passwordField(label, input) {
 }
 
 function viewLogin() {
+  PH.loginLook();
   renderBrand();
   document.body.classList.remove("fac");
   $menu.replaceChildren();
@@ -2247,9 +2255,9 @@ function periodMinutes(t) {
 const DAY = {
   key: "tt_day",
   load() { try { const x = JSON.parse(localStorage.getItem(this.key)); return x?.v === 1 && x.my?.teacher ? x : null; } catch { return null; } },
-  save(my, leave, covers) {
+  save(my, leave, covers, days = null) {
     const off = leave ? { holidays: leave.holidays, apps: leave.apps.filter((a) => a.status === "approved").map(({ status, half, start, end, type_code, type_name }) => ({ status, half, start, end, type_code, type_name })) } : null;
-    try { localStorage.setItem(this.key, JSON.stringify({ v: 1, user: ME.username, at: Date.now(), my, leave: off, covers })); } catch { /* storage full or switched off: only the copy is missing */ }
+    try { localStorage.setItem(this.key, JSON.stringify({ v: 1, user: ME.username, at: Date.now(), my, leave: off, covers, days })); } catch { /* storage full or switched off: only the copy is missing */ }
   },
   clear() { try { localStorage.removeItem(this.key); } catch { /* nothing kept */ } },
 };
@@ -2257,6 +2265,8 @@ window.addEventListener("online", () => { if (document.body.classList.contains("
 
 /** No connection: the saved timetable, or a plain word when this device has none. */
 async function viewOffline(copy, slow) {
+  if (PH.canOffline(copy)) return PH.offline(copy, slow, (location.hash || "#/").slice(2).split("/"));
+  PH.close();
   document.body.classList.toggle("nonet", true);
   document.body.classList.toggle("bare", !ME);
   renderBrand();

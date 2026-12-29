@@ -140,7 +140,7 @@ const yearText = (y) => String(y || "").replace(/^CY/, "Year ").replace(/^AY/, "
 const nameList = (xs) => (xs.length > 2 ? `${xs.slice(0, 2).join(", ")} and ${xs.length - 2} more` : xs.join(" and "));
 const periodText = (t) => String(t || "").replace(/^P(?=[IVX0-9])/, "Period ");
 /** The types a teacher uses most, and every other one in which something is waiting, used or credited by the office. */
-function splitTypes(accounts) {
+export function splitTypes(accounts) {
   const now = accounts.filter((a) => !a.next);
   const main = (a) => MAIN_TYPES.includes(a.code) || a.pending > 0 || a.used > 0 || a.upcoming > 0 || (["CO", "SCL", "AL"].includes(a.code) && a.available > 0);
   const first = now.filter(main);

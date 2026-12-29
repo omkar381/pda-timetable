@@ -366,7 +366,7 @@ const LATER = "tt_push_later";
 const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set: (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } } };
 const phone = () => /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
 const here = () => (phone() ? "this phone" : "this computer");
-const canPush = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && window.isSecureContext && !U.desktop();
+export const canPush = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && window.isSecureContext && !U.desktop();
 const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const worker = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error("The app is still being set up on this device. Reload the page and try again.")), 10000))]);
@@ -375,7 +375,7 @@ const register = (sub) => U.api("POST", "/api/push", { endpoint: sub.endpoint, p
 /** True when this browser gets the messages by push, so the open page need not show them a second time. */
 export const pushed = () => canPush() && Notification.permission === "granted" && store.get(KEY)?.user === U.me()?.username;
 
-async function turnOn() {
+export async function turnOn() {
   const say = await Notification.requestPermission();
   if (say !== "granted") throw new Error(say === "denied" ? `Messages are blocked in the settings of this browser. Allow notifications for this site there, then try again.` : "You did not allow messages, so they stay off.");
   const st = await U.api("GET", "/api/push");
@@ -414,12 +414,14 @@ export async function syncPush() {
 }
 
 const iosHint = () => U.isIOS() && !U.isStandalone();
+export const askedLater = () => Date.now() - (store.get(LATER) || 0) < 30 * 86400000;
+export const notNow = () => store.set(LATER, Date.now());
 /** The question on the first page: asked until it is answered; "Not now" keeps it quiet for a month. */
 function offer() {
   const box = h("div");
-  if (pushed() || Date.now() - (store.get(LATER) || 0) < 30 * 86400000) return box;
+  if (pushed() || askedLater()) return box;
   if (!iosHint() && (!canPush() || Notification.permission === "denied")) return box;
-  const no = U.btn("Not now", null, () => { store.set(LATER, Date.now()); box.replaceChildren(); });
+  const no = U.btn("Not now", null, () => { notNow(); box.replaceChildren(); });
   const yes = iosHint() ? U.btn("How to do it", null, U.installApp, "primary")
     : U.btn("Turn on", "bell", () => U.guarded(async () => { await turnOn(); U.toast(`Messages are on. A test message is on its way to ${here()}.`); box.replaceChildren(); }), "primary");
   const show = () => box.replaceChildren(h("div", { class: "push-ask" }, h("div", null, h("b", null, `Get messages on ${here()}`), h("span", null, iosHint() ? "On an iPhone, first add this app to the Home Screen. Then turn messages on here."
