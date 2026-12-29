@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import analysis, auth, cie, jobs, leave, search, store
+from . import analysis, auth, cie, inbox_api, jobs, leave, meta, search, store
 from . import backup as cloud_backup
 from . import seating
 from .checker import (
@@ -81,14 +81,16 @@ def warm_up() -> None:
     except Exception:
         pass
 
-VERSION = "2.8.0"
+VERSION = "2.9.0"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
+meta.use_india_time()
 cloud_backup.restore(store.DATA_DIR)  # no permanent disk (Render free plan): bring back the saved copy first
 store.init()
 leave.init()
 seating.init()
+inbox_api.init()
 _msg = auth.ensure_accounts()
 if _msg:
     print(_msg, flush=True)
@@ -182,7 +184,7 @@ def current_user(request: Request) -> dict:
     return user
 
 
-FACULTY_PATHS = ("/api/me", "/api/my", "/api/logout", "/api/search", "/api/leave/me", "/api/notifications")
+FACULTY_PATHS = ("/api/me", "/api/my", "/api/logout", "/api/search", "/api/leave/me", "/api/notifications", "/api/inbox", "/api/circulars/mine", "/api/push")
 # the principal sees timetables like a viewer and works in the leave module
 
 
@@ -2025,6 +2027,8 @@ from .leave_api import Helpers, build_router  # noqa: E402
 _leave_router = build_router(Helpers(load_term, load_tt, tt_flats, current_user))
 RECONCILE["fn"] = _leave_router.reconcile_fn
 app.include_router(_leave_router)
+_inbox_router = inbox_api.build_router(current_user, load_term, _leave_router)
+app.include_router(_inbox_router)
 
 
 @app.get("/sw.js")
@@ -2065,8 +2069,10 @@ def _mock_data() -> None:
 
     mock.start(app)
     cloud_backup.start(store.DATA_DIR)
+    inbox_api.start(_inbox_router.digest_run)
 
 
 @app.on_event("shutdown")
 def _final_backup() -> None:
+    inbox_api.stop()
     cloud_backup.stop(store.DATA_DIR)

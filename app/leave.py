@@ -1330,6 +1330,8 @@ def notify(user_ids: list[int], title: str, body: str = "", link: str = "") -> N
     with store.conn() as c:
         for uid in set(user_ids):
             c.execute("INSERT INTO notifications(user_id, ts, title, body, link) VALUES (?,?,?,?,?)", (uid, now, title[:200], body[:500], link[:200]))
+    from . import push
+    push.send(list(user_ids), title, body, link)  # and to the phones on which the owner turned messages on
 
 
 def list_notifications(uid: int, limit: int = 40) -> dict:

@@ -8,6 +8,7 @@ import threading
 from contextlib import contextmanager
 import io
 import json
+from types import SimpleNamespace
 from collections import defaultdict
 from typing import Callable, Optional
 
@@ -1149,6 +1150,9 @@ def build_router(H: Helpers) -> APIRouter:
         if not L.in_scope(app, user):
             raise HTTPException(404, "Leave application not found.")
         return app
+
+    r.shared = SimpleNamespace(directory=lambda: directory(), scope_deps=scope_deps, scoped=scoped, finish_approval=lambda *a: finish_approval(*a), teacher_addrs=teacher_addrs,
+                               read_files=_files, institution=institution)  # used by inbox_api.py
 
     @r.get("/api/leave/overview")
     def overview(user: dict = Depends(staff_only)):

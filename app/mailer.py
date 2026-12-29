@@ -211,8 +211,8 @@ def _deliver(msg: EmailMessage, cfg: MailConfig) -> None:
             pass
 
 
-def send(to: list[str], subject: str, text: str, html_body: Optional[str] = None, kind: str = "", app_id: Optional[int] = None) -> int:
-    """Queue one mail to each valid, distinct address. Returns how many were queued. Never raises."""
+def send(to: list[str], subject: str, text: str, html_body: Optional[str] = None, kind: str = "", app_id: Optional[int] = None, wait: bool = False) -> int:
+    """Queue one mail to each valid, distinct address. Returns how many were queued. Never raises. `wait`: send here, for a caller that is itself in the background."""
     try:
         cfg = load()
         addrs = list(dict.fromkeys(a.strip() for a in to if valid_address(a)))
@@ -242,7 +242,7 @@ def send(to: list[str], subject: str, text: str, html_body: Optional[str] = None
                 except Exception as e:  # network, login, refused address ...
                     _set(lid, "failed", f"{type(e).__name__}: {e}")
 
-        if _transport is not None:
+        if _transport is not None or wait:
             run()
         else:
             threading.Thread(target=run, daemon=True, name="mail").start()
@@ -252,9 +252,9 @@ def send(to: list[str], subject: str, text: str, html_body: Optional[str] = None
 
 
 def send_personal(to: str, subject: str, heading: str, lines: list[str], facts: Optional[list[tuple[str, str]]] = None,
-                  actions: Optional[list[tuple[str, str]]] = None, kind: str = "", app_id: Optional[int] = None, institution: str = "") -> int:
+                  actions: Optional[list[tuple[str, str]]] = None, kind: str = "", app_id: Optional[int] = None, institution: str = "", wait: bool = False) -> int:
     text, body = render(heading, lines, facts or [], actions or [], institution)
-    return send([to], subject, text, body, kind, app_id)
+    return send([to], subject, text, body, kind, app_id, wait)
 
 
 def recent(limit: int = 100) -> list[dict]:
