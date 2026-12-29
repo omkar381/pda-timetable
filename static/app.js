@@ -455,6 +455,7 @@ function route() {
   return ROUTING;
 }
 async function showPage() {
+  if (!ME && $main.querySelector(".login")) return wanted(); // the sign-in form is there already: drawing it again would wipe what is being typed
   if (!ME) {
     const copy = DAY.load();
     const asked = api("GET", "/api/me").then((me) => { ME = me; VERSION = me.version || ""; return "in"; }, (e) => (e.status === 0 ? "offline" : "out"));
