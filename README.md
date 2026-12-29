@@ -295,6 +295,16 @@ token with *Contents: Read and write* on that repository only). `/healthz` shows
 time of the last save. Demo data is added only when nothing was restored.
 
 
+### The teachers' phone app (v2.10.0)
+
+- **Who sees it:** a teacher's login on a phone, in the browser or installed from *Add to Home screen*. At a computer or on a tablet teachers
+  get the website, and the HOD, the principal, the administrators and the editors get the website everywhere.
+- **Files:** `static/phone.js` (screens), `static/phone.css` (everything inside `#phone` or `body.tp`), `static/fonts/` (Mona Sans, SIL Open Font
+  License). `app.js` hands over to it in `showPage()`; without that line teachers have the website on the phone again.
+- **Same data, same rules:** it uses the calls of the website. New are `GET /api/leave/me/days` (what really happens on each day: no classes on
+  a holiday, on own leave or during the students' examination; exam duties; classes taken for colleagues) and
+  `GET /api/leave/me/requests/answered`. Tests: `tests/test_phone.py`.
+
 ### Inbox, circulars, phone messages, offline timetable (v2.9.0)
 
 - **Inbox** (`app/inbox_api.py`, `static/inbox.js`): first page of the HOD and the principal. Leave, classes without a teacher and
