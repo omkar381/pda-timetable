@@ -98,6 +98,12 @@ def received(key: str, since: str) -> list[dict]:
                 "WHERE r.colleague_key=? AND r.date>=? AND r.status IN ('asked','accepted') ORDER BY r.status DESC, r.date, r.start_min", (key, since))
 
 
+def answered(key: str, limit: int = 40) -> list[dict]:
+    """What this teacher has answered (or what was settled without an answer), newest first."""
+    return _all("SELECT r.*, a.status AS app_status FROM cover_requests r LEFT JOIN leave_apps a ON a.id = r.app_id "
+                "WHERE r.colleague_key=? AND r.status != 'asked' ORDER BY COALESCE(r.answered_at, r.created_at) DESC, r.id DESC LIMIT ?", (key, limit))
+
+
 def of_app(app_id: int) -> list[dict]:
     return _all("SELECT * FROM cover_requests WHERE app_id=? ORDER BY date, start_min, id", (app_id,))
 

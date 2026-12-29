@@ -5,6 +5,7 @@ from pathlib import Path
 
 # Tests must NEVER open the real database (timetable-app/data), whichever file is run and in whatever order it imports the app.
 os.environ["TT_DATA_DIR"] = tempfile.mkdtemp(prefix="tt_tests_")
+os.environ.setdefault("TT_ADMIN_PASSWORD", "admin-pass-123")  # before the first file opens the app, which creates this account
 
 import pytest
 

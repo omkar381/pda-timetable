@@ -18,6 +18,11 @@ TAG = uuid.uuid4().hex[:5]
 
 @pytest.fixture(scope="module")
 def env():
+    for t in store.list_terms():  # the terms and teachers of earlier test files must not be counted here
+        store.delete_term(t["id"])
+    for u in store.list_users():
+        if u["role"] == "faculty":
+            store.delete_user(u["id"])
     e = build_env(TAG)
     e["t2"] = mk_user(f"t2_{TAG}", "faculty", teacher=f"T2{TAG}")
     return e

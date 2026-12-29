@@ -8,6 +8,7 @@ import threading
 from contextlib import contextmanager
 import io
 import json
+import re
 from types import SimpleNamespace
 from collections import defaultdict
 from typing import Callable, Optional
@@ -1769,6 +1770,69 @@ def build_router(H: Helpers) -> APIRouter:
         for x in rows:
             x["info"] = json.loads(x.get("info") or "{}")
         return rows
+
+    @scoped
+    def day_view(s: dict, a: dt.date, b: dt.date) -> dict:
+        """What really happens on each day: the classes that take place (none on a holiday, on own leave or during the students' examination),
+        the exam duties, and the classes taken for colleagues."""
+        lst, hol = L.get_settings(), L.holidays_between(a, b)
+        dates = [a + dt.timedelta(days=i) for i in range((b - a).days + 1)]
+        own = L.list_apps(teacher=s["key"], status=["approved"], start=a.isoformat(), end=b.isoformat())
+        subjects: dict[str, str] = {}
+        for o in term_options(s["key"]) or [s]:
+            for x in lt(o["term_id"])[1].subjects:
+                subjects.setdefault(x.short or x.code, x.name)
+        name = lambda label: subjects.get(label) or subjects.get(re.sub(r"-B\d+$", "", label or "")) or label or ""
+        off = {d.isoformat(): L.is_off_day(d, lst, hol) or "" for d in dates}
+        leave: dict[str, dict] = {}
+        want: dict[str, list[dt.date]] = {"": [], "FN": [], "AN": []}  # the part of the day that is still the teacher's own
+        for d in dates:
+            iso = d.isoformat()
+            mine = [x for x in own if x["start"] <= iso <= x["end"]]
+            if mine:
+                full = next((x for x in mine if not x["half"]), None)
+                x = full or mine[0]
+                half = "" if full or len({y["half"] for y in mine}) > 1 else x["half"]
+                leave[iso] = {"id": x["id"], "code": x["type_code"], "name": x["type_name"], "half": half}
+                if half:
+                    want["AN" if half == "FN" else "FN"].append(d)
+            else:
+                want[""].append(d)
+        items: dict[str, list[dict]] = defaultdict(list)
+        for half, ds in want.items():
+            for sl, _, _ in slots_for(s["key"], ds, half)[0] if ds else []:
+                if sl.kind == "class" and off[sl.date]:
+                    continue
+                x = {"kind": sl.kind, "start": sl.start, "end": sl.end, "period": sl.period, "duration": sl.duration, "periods_text": sl.periods_text, "label": sl.label, "name": name(sl.label),
+                     "sections": sl.sections_text, "rooms": sl.rooms_text, "lab": sl.lab, "for": "", "test": "", "role": ""}
+                m = re.fullmatch(r"(.*): (.*) \(([^()]*)\)", sl.label) if sl.kind == "exam" else None
+                if m:
+                    x.update(test=m[1], label=m[2], name=name(m[2]), role=m[3])
+                items[sl.date].append(x)
+        for x in L.cover_rows(s["key"], a.isoformat(), b.isoformat()):
+            i = json.loads(x.get("info") or "{}")
+            if x["kind"] != "exam" and off[x["date"]]:
+                continue
+            m = re.fullmatch(r"(.*): (.*) \(([^()]*)\)", x["label"]) if x["kind"] == "exam" else None
+            label = m[2] if m else x["label"]
+            items[x["date"]].append({"kind": "cover", "start": x["start_min"], "end": x["end_min"], "period": x["period"], "duration": x["duration"], "periods_text": i.get("periods_text", ""), "label": label, "name": name(label),
+                                     "sections": x["sections"], "rooms": i.get("rooms_text", ""), "lab": bool(i.get("lab")), "for": x["absent_name"], "test": m[1] if m else "", "role": m[3] if m else ""})
+        return {"days": [{"date": k, "off": v, "leave": leave.get(k), "items": sorted(items[k], key=lambda x: (x["start"] or 0, x["kind"]))} for k, v in off.items()], "subjects": subjects}
+
+    @r.get("/api/leave/me/days")
+    def my_days(start: str, end: str, user: dict = Depends(current_user)):
+        s = me_staff(user)
+
+        def go():
+            a, b = L.parse_date(start), L.parse_date(end)
+            if b < a or (b - a).days > 62:
+                raise L.LeaveError("Choose at most two months, the first day first.")
+            return day_view(s, a, b)
+        return wrap(go)
+
+    @r.get("/api/leave/me/requests/answered")
+    def my_answered(user: dict = Depends(current_user)):
+        return cover.answered(me_staff(user)["key"])
 
     def _set_email(uid: int, email: str, actor: dict) -> dict:
         email = (email or "").strip()
