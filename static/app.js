@@ -3,6 +3,7 @@ import { icon } from "./icons.js";
 import * as LV from "./leave.js";
 import * as AN from "./insight.js";
 import * as SEAT from "./seating.js";
+import * as IN from "./inbox.js";
 
 /* ====================================================================== basics */
 const $main = document.getElementById("main");
@@ -62,6 +63,7 @@ async function api(method, url, body, isForm = false) {
   if ((r.headers.get("content-type") || "").includes("application/json")) data = await r.json();
   if (r.status === 401 && !url.endsWith("/api/login")) {
     ME = null;
+    wanted();
     setToken(null);
     location.hash = "#/login";
     throw new ApiError(401, data);
@@ -248,8 +250,11 @@ function menu(anchorBtn, items) {
 }
 
 LV.init({ api, toast, guarded, modal, confirmBox, prompt, download, btn, pageHead, card, callout, badge, menu, fmtTime, authHeaders,
-  apiBase: API_BASE, me: () => ME, setNav: (k) => { NAV = k; }, renderSide: () => renderSide(), setCrumbs: (x) => setCrumbs(x), main: $main });
+  apiBase: API_BASE, me: () => ME, setNav: (k) => { NAV = k; }, renderSide: () => renderSide(), setCrumbs: (x) => setCrumbs(x), main: $main, pushed: () => IN.pushed() });
 
+const desktop = () => !!window.pywebview;
+IN.init({ api, toast, guarded, confirmBox, btn, pageHead, card, callout, badge, fmtTime, installApp: () => installApp(), isIOS: () => isIOS(), isStandalone: () => isStandalone(), desktop,
+  me: () => ME, setNav: (k) => { NAV = k; }, renderSide: () => renderSide(), setCrumbs: (x) => setCrumbs(x), main: $main });
 AN.init({ api, guarded, btn, pageHead, card, callout, badge, download });
 SEAT.init({ api, toast, guarded, modal, confirmBox, btn, pageHead, card, callout, download, fmtTime, canEdit: () => canEdit() });
 
@@ -257,6 +262,8 @@ SEAT.init({ api, toast, guarded, modal, confirmBox, btn, pageHead, card, callout
 if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(location.hostname))) {
   window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
 }
+// A pressed message opens its page in the window that is already there.
+navigator.serviceWorker?.addEventListener("message", (e) => { const to = e.data?.open; if (typeof to === "string" && to.startsWith("#/")) { if (location.hash === to) route(); else location.hash = to; } });
 // Phones do not always offer installation by themselves (iPhone never does), so the page shows its own button.
 let INSTALL_PROMPT = null;
 const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -370,10 +377,11 @@ function renderSide() {
   const di = (k, label, ic) => h("a", { href: t(k), class: NAV === k ? "on" : "" }, icon(ic, 15), label);
   document.body.classList.toggle("fac", isFaculty()); // larger text and buttons for the teachers' three pages
   if (isFaculty()) {
-    $menu.replaceChildren(link("My timetable", "calendar", "#/", "my"), link("Take a leave", "calX", "#/leave", "leave"), link("My account", "user", "#/account", "account"), h("span", { class: "spacer" }), searchBox());
+    $menu.replaceChildren(link("My timetable", "calendar", "#/", "my"), link("Take a leave", "calX", "#/leave", "leave"), link("Circulars", "file", "#/circulars", "circulars"), link("My account", "user", "#/account", "account"), h("span", { class: "spacer" }), searchBox());
     return;
   }
-  const items = [link("Home", "home", "#/", "home")];
+  const items = isLeaveOffice() ? [link(["Inbox", IN.count()], "check", "#/", "inbox"), CTX ? null : link("Academic terms", "home", "#/terms", "home")] : // inside a term the path above the page leads there
+    [link("Home", "home", "#/", "home")];
   if (CTX) {
     items.push(
       link("Overview", "layers", t("overview"), "overview"),
@@ -389,10 +397,11 @@ function renderSide() {
       link("Import & export", "transfer", t("excel"), "excel"),
     );
   }
-  if (isLeaveOffice()) items.push(drop("Leave", "calX", ["leave", "leave-cal", "leave-bal", "leave-rep", "leave-apply", "leave-pol"], LV.menuItems(NAV)));
+  if (isLeaveOffice()) items.push(drop("Leave", "calX", ["leave", "leave-cal", "leave-bal", "leave-rep", "leave-apply", "leave-pol"], LV.menuItems(NAV)), link("Circulars", "file", "#/circulars", "circulars"));
   if (isAdmin()) items.push(drop("Administration", "shield", ["users"], [h("a", { href: "#/users", class: NAV === "users" ? "on" : "" }, icon("users", 15), "Users & activity log")]));
   items.push(h("span", { class: "spacer" }), searchBox());
-  $menu.replaceChildren(...items);
+  $menu.classList.toggle("long", !!CTX);
+  $menu.replaceChildren(...items.filter(Boolean));
 }
 document.addEventListener("click", () => document.querySelectorAll("#menubar .mitem.open").forEach((x) => x.classList.remove("open")));
 
@@ -440,24 +449,28 @@ function route() {
 }
 async function showPage() {
   if (!ME) {
-    try {
-      ME = await api("GET", "/api/me");
-      VERSION = ME.version || "";
-    } catch {
-      ME = null;
-    }
+    const copy = DAY.load();
+    const asked = api("GET", "/api/me").then((me) => { ME = me; VERSION = me.version || ""; return "in"; }, (e) => (e.status === 0 ? "offline" : "out"));
+    // a sleeping server or a weak signal: after a few seconds the saved day is shown, and the real page follows as soon as the server answers
+    const now = await (copy ? Promise.race([asked, new Promise((done) => setTimeout(() => done("slow"), 5000))]) : asked);
+    if (now === "slow") asked.then((x) => x !== "offline" && route());
+    if (now === "slow" || now === "offline") return viewOffline(copy, now === "slow");
+    if (now === "in") IN.syncPush();
   }
+  document.body.classList.remove("nonet");
   const parts = (location.hash || "#/").slice(2).split("/");
   LV.bump(); // a slow leave page never paints over the page opened after it
   document.body.classList.toggle("bare", !ME);
   renderFoot();
-  if (!ME) return viewLogin();
+  if (!ME) { wanted(); return viewLogin(); }
+  const page = ROUTE_NO, alive = () => page === ROUTE_NO;
   try {
     if (ME.must_change) return viewAccount(true);
     if (isFaculty()) {
       CTX = null;
       if (parts[0] === "account") return viewAccount();
       if (parts[0] === "leave") return await LV.route(parts);
+      if (parts[0] === "circulars") return await IN.circulars(parts, alive);
       return await viewMy();
     }
     if (parts[0] === "test") return await viewTest(+parts[1]);
@@ -465,29 +478,38 @@ async function showPage() {
     if (parts[0] === "tt") return await viewTT(+parts[1]);
     CTX = null;
     if (parts[0] === "leave") return await LV.route(parts);
+    if (parts[0] === "circulars" && isLeaveOffice()) return await IN.circulars(parts, alive);
     if (parts[0] === "users") return await viewUsers();
     if (parts[0] === "account") return viewAccount();
     if (parts[0] === "login") {
       location.hash = "#/";
       return;
     }
-    return await viewHome();
+    return isLeaveOffice() && parts[0] !== "terms" ? await IN.viewInbox(alive) : await viewHome();
   } catch (e) {
     showError(e);
     NAV = "";
     renderSide();
     setCrumbs([{ label: "Error" }]);
-    $main.replaceChildren(card("Something went wrong", null, h("div", { class: "card-b" }, h("p", null, e.message), h("a", { href: "#/" }, "Back to academic terms"))));
+    $main.replaceChildren(card("Something went wrong", null, h("div", { class: "card-b" }, h("p", null, e.message), h("a", { href: "#/" }, "Back to the first page"))));
   } finally {
     window.scrollTo({ top: 0 });
   }
 }
 
+/** The page somebody wanted (from a message on the phone, say) while the login had run out: it opens after the login. */
+let WANTED = "";
+const wanted = () => { const x = location.hash; if (x.length > 2 && x !== "#/login") WANTED = x; };
+
 async function logout() {
   if (isDirty() && !(await confirmBox("You have unsaved changes. Log out anyway?", "Log out", true))) return;
+  await Promise.race([IN.turnOff().catch(() => {}), new Promise((done) => setTimeout(done, 4000))]); // the next person on this device must not get these messages
+  DAY.clear();
   await api("POST", "/api/logout").catch(() => {});
   setToken(null);
+  IN.forget();
   ME = null;
+  WANTED = "";
   T = null;
   CTX = null;
   location.hash = "#/login";
@@ -528,8 +550,13 @@ function viewLogin() {
       setToken(lr.token);
       ME = await api("GET", "/api/me");
       VERSION = ME.version || "";
-      location.hash = "#/";
-      route();
+      if (DAY.load()?.user !== ME.username) DAY.clear();
+      IN.forget();
+      IN.syncPush();
+      const go = WANTED || "#/";
+      WANTED = "";
+      if (location.hash === go) route();
+      else location.hash = go;
     } catch (e) {
       err.textContent = e.message;
       err.hidden = false;
@@ -562,7 +589,8 @@ function viewLogin() {
 async function viewHome() {
   NAV = "home";
   renderSide();
-  setCrumbs([{ label: "Home" }]);
+  const first = isLeaveOffice() ? "Academic terms" : "Home";
+  setCrumbs([{ label: first }]);
   const res = await api("GET", "/api/terms");
   const rows = res.terms.map((t) =>
     h("tr", null,
@@ -602,7 +630,7 @@ async function viewHome() {
     ME.offline && ME.data_dir ? [h("dt", null, "Data folder"), h("dd", { class: "small" }, ME.data_dir)] : null,
     h("dt", null, "Terms"), h("dd", null, String(res.terms.length)));
   $main.replaceChildren(
-    pageHead("Home", `Welcome, ${ME.username}. Timetable Management System of the Department of Computer Science & Engineering.`,
+    pageHead(first, `Welcome, ${ME.username}. Timetable Management System of the Department of Computer Science & Engineering.`,
       canEdit() ? [btn("Restore backup", "upload", restoreTerm), btn("Load PDA demo term", "database", demoTerm), btn("New term", "plus", newTerm, "primary")] : []),
     h("div", { class: "grid2", style: "grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)" },
       card("Academic terms", `${res.terms.length} term(s) — each term holds one semester's master data and timetables`,
@@ -684,7 +712,7 @@ async function viewTerm(id, tab, sub) {
   CTX = { termId: T.id, termName: T.name };
   NAV = tab;
   renderSide();
-  setCrumbs([{ label: "Academic terms", href: "#/" }, { label: T.name, href: `#/term/${id}/overview` }, { label: TAB_TITLES[tab] || tab }]);
+  setCrumbs([{ label: "Academic terms", href: "#/terms" }, { label: T.name, href: `#/term/${id}/overview` }, { label: TAB_TITLES[tab] || tab }]);
   const body = h("div");
   $main.replaceChildren(body, saveBar());
   const views = { overview: tabOverview, settings: tabSettings, excel: tabExcel, timetables: tabTimetables, tests: tabTests, analysis: (b) => AN.view(b, T, sub), seating: (b) => (sub ? SEAT.planView(b, T, sub) : SEAT.listView(b, T)) };
@@ -1432,7 +1460,7 @@ async function viewTT(id, keep = false) {
   CTX = { termId: r.term.id, termName: r.term.name };
   NAV = "timetables";
   renderSide();
-  setCrumbs([{ label: "Academic terms", href: "#/" }, { label: r.term.name, href: `#/term/${r.term.id}/overview` }, { label: "Timetables", href: `#/term/${r.term.id}/timetables` }, { label: r.timetable.name }]);
+  setCrumbs([{ label: "Academic terms", href: "#/terms" }, { label: r.term.name, href: `#/term/${r.term.id}/overview` }, { label: "Timetables", href: `#/term/${r.term.id}/timetables` }, { label: r.timetable.name }]);
   drawTT();
 }
 
@@ -1912,8 +1940,8 @@ function viewAccount(forced = false) {
       card("Change password", null, h("form", { class: "card-b stack", onsubmit: go },
         h("input", { type: "text", autocomplete: "username", value: ME.username, hidden: true }),
         passwordField("Current password", old), passwordField("New password", n1), passwordField("Repeat new password", n2), hint, h("div", null, save))),
-      forced ? null : card("Your details", null, h("div", null, h("div", { class: "card-b" }, details),
-        h("div", { class: "card-b row account-links" }, btn("User manual", "book", () => window.open("/static/manual/manual.html", "_blank", "noopener")), btn("Log out", "logout", logout))))),
+      forced ? null : h("div", { class: "stack" }, card("Your details", null, h("div", null, h("div", { class: "card-b" }, details),
+        h("div", { class: "card-b row account-links" }, btn("User manual", "book", () => window.open("/static/manual/manual.html", "_blank", "noopener")), btn("Log out", "logout", logout)))), isFaculty() || isLeaveOffice() ? IN.pushCard() : null)),
   );
 }
 
@@ -2057,7 +2085,7 @@ async function viewTest(id, data = null) {
   CTX = { termId: T.id, termName: T.name };
   NAV = "tests";
   renderSide();
-  setCrumbs([{ label: "Academic terms", href: "#/" }, { label: T.name, href: `#/term/${T.id}/overview` }, { label: "Examinations", href: `#/term/${T.id}/tests` }, { label: r.test.name }]);
+  setCrumbs([{ label: "Academic terms", href: "#/terms" }, { label: T.name, href: `#/term/${T.id}/overview` }, { label: "Examinations", href: `#/term/${T.id}/tests` }, { label: r.test.name }]);
   drawTest();
 }
 
@@ -2214,11 +2242,51 @@ function periodMinutes(t) {
   return hh * 60 + +m[2];
 }
 
-async function viewMy() {
-  NAV = "my";
-  renderSide();
-  setCrumbs([{ label: "My timetable" }]);
-  const [r, leave] = await Promise.all([api("GET", "/api/my"), LV.mine()]);
+/* The teacher's own timetable, kept on the device after each visit so that it opens without internet. It holds the timetable, the exam duties,
+   the classes taken for colleagues, the holidays and the dates of approved leave: no balances and nothing that waits for a decision. */
+const DAY = {
+  key: "tt_day",
+  load() { try { const x = JSON.parse(localStorage.getItem(this.key)); return x?.v === 1 && x.my?.teacher ? x : null; } catch { return null; } },
+  save(my, leave, covers) {
+    const off = leave ? { holidays: leave.holidays, apps: leave.apps.filter((a) => a.status === "approved").map(({ status, half, start, end, type_code, type_name }) => ({ status, half, start, end, type_code, type_name })) } : null;
+    try { localStorage.setItem(this.key, JSON.stringify({ v: 1, user: ME.username, at: Date.now(), my, leave: off, covers })); } catch { /* storage full or switched off: only the copy is missing */ }
+  },
+  clear() { try { localStorage.removeItem(this.key); } catch { /* nothing kept */ } },
+};
+window.addEventListener("online", () => { if (document.body.classList.contains("nonet")) route(); });
+
+/** No connection: the saved timetable, or a plain word when this device has none. */
+async function viewOffline(copy, slow) {
+  document.body.classList.toggle("nonet", true);
+  document.body.classList.toggle("bare", !ME);
+  renderBrand();
+  $menu.replaceChildren();
+  $top.replaceChildren();
+  renderFoot();
+  if (copy) return viewMy(copy, slow);
+  document.body.classList.remove("fac");
+  $main.replaceChildren(h("div", { class: "nonet-page" }, h("h1", null, "No internet"), h("p", null, "The app cannot reach the college server. Check the connection of this device."), btn("Try again", "refresh", () => route(), "primary")));
+}
+
+async function viewMy(saved = null, slow = false) {
+  let r, leave, covers;
+  if (saved) {
+    document.body.classList.add("fac");
+    ({ my: r, leave, covers } = saved);
+  } else {
+    NAV = "my";
+    renderSide();
+    setCrumbs([{ label: "My timetable" }]);
+    try {
+      [r, leave, covers] = await Promise.all([api("GET", "/api/my"), LV.mine(), api("GET", "/api/leave/me/covers?days=14").catch(() => [])]);
+    } catch (e) {
+      const copy = e.status === 0 && DAY.load();
+      if (copy && copy.user === ME?.username) return viewOffline(copy, false);
+      throw e;
+    }
+    document.body.classList.remove("nonet");
+    if (r.teacher) DAY.save(r, leave, covers);
+  }
   if (!r.teacher) {
     $main.replaceChildren(pageHead("My timetable", null), callout(r.message || "Nothing to show yet."));
     return;
@@ -2233,9 +2301,7 @@ async function viewMy() {
   const minuteNow = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
   /** The classes of one day, in order; for today each one also tells whether it is over, going on or next. */
   const dayItems = (day, live) => {
-    const mins = minuteNow();
     const seen = new Set();
-    let nextMarked = false;
     const rows = [];
     for (const f of r.flats.filter((x) => x.day === day).sort((x, y) => x.period - y.period)) {
       const k = `${f.period}|${f.label}`;
@@ -2243,19 +2309,21 @@ async function viewMy() {
       seen.add(k);
       const p0 = st.periods[f.period], p1 = st.periods[Math.min(st.periods.length - 1, f.period + f.duration - 1)];
       const a = periodMinutes(p0?.start), b = periodMinutes(p1?.end);
-      let state = "";
-      if (live && a !== null && b !== null) {
-        if (mins >= b) state = "done";
-        else if (mins >= a) state = "now";
-        else if (!nextMarked) { state = "next"; nextMarked = true; }
-      }
-      rows.push({ f, p0, p1, a, b, state, section: f.sections.map((x) => r.names.section[x] || "?").join(", "), room: f.rooms.filter(Boolean).map((x) => r.names.room[x] || "?").join(", ") });
+      rows.push({ f, p0, p1, a, b, state: "", section: f.sections.map((x) => r.names.section[x] || "?").join(", "), room: f.rooms.filter(Boolean).map((x) => r.names.room[x] || "?").join(", ") });
     }
+    if (!live) return rows;
+    const clock = (m) => `${Math.floor(m / 60) % 12 || 12}:${pad(m % 60)}`;
+    for (const x of (covers || []).filter((c) => c.date === todayISO)) // classes taken today for a colleague on leave
+      rows.push({ f: { label: x.label, period: x.period, duration: 1 }, p0: { start: clock(x.start_min), label: String(x.info.periods_text || "").replace(/^P/, "") }, p1: { end: clock(x.end_min) }, a: x.start_min, b: x.end_min, state: "",
+        section: x.sections, room: x.info.rooms_text || "", for: x.absent_name });
+    rows.sort((x, y) => (x.a ?? 0) - (y.a ?? 0));
+    const mins = minuteNow();
+    for (const x of rows) if (x.a !== null && x.b !== null) x.state = mins >= x.b ? "done" : mins >= x.a ? "now" : rows.some((y) => y.state === "next") ? "" : "next";
     return rows;
   };
-  const dayList = (items) => items.map(({ f, p0, p1, state, section, room }) => h("div", { class: "fac-row" + (state ? " " + state : "") },
+  const dayList = (items) => items.map(({ f, p0, p1, state, section, room, for: who }) => h("div", { class: "fac-row" + (state ? " " + state : "") },
     h("div", { class: "when" }, h("b", null, `${p0?.start || ""}–${p1?.end || ""}`), h("span", null, `Period ${p0?.label}${f.duration > 1 ? "–" + p1?.label : ""}`)),
-    h("div", { class: "what" }, h("b", null, f.label), h("span", null, [section, room].filter(Boolean).join(" · "))),
+    h("div", { class: "what" }, h("b", null, f.label), h("span", null, [section, room, who ? `for ${who}` : ""].filter(Boolean).join(" · "))),
     state === "now" ? badge("Now", "ok", true) : state === "next" ? badge("Next", "info", true) : state === "done" ? badge("Over", "neutral") : null));
 
   /** The college day drawn to scale, from the first bell to the last: own classes in their place, a gold line at the present time. */
@@ -2266,14 +2334,14 @@ async function viewMy() {
     return h("div", { class: "band", "aria-hidden": "true" },
       st.periods.map((q) => { const a = periodMinutes(q.start), b = periodMinutes(q.end);
         return h("div", { class: "slot", style: `left:${at(a)};width:${wide(b - a)}` }, h("b", null, q.label), h("span", null, `${q.start}–${q.end}`)); }),
-      items.map(({ f, a, b, state, section, room }) => h("div", { class: "cls " + state, style: `left:${at(a)};width:${wide(b - a)}` }, h("b", null, f.label), h("span", null, section), h("span", null, room))),
+      items.map(({ f, a, b, state, section, room, for: who }) => h("div", { class: "cls " + state, style: `left:${at(a)};width:${wide(b - a)}` }, h("b", null, f.label), h("span", null, section), h("span", null, room), who ? h("span", null, `for ${who}`) : null)),
       mins > t0 && mins < t1 ? h("div", { class: "line", style: `left:${at(mins)}` }) : null);
   };
   const place = (x) => `${x.f.label}${x.section ? `, ${x.section}` : ""}${x.room ? `, in ${x.room}` : ""}`;
   const todayBox = h("section", { class: "today" });
   const drawToday = () => {
     const off = LV.dayOff(leave, todayISO);
-    const items = di < 0 || off ? [] : dayItems(di, true);
+    const items = off ? [] : dayItems(di, true);
     const cur = items.find((x) => x.state === "now"), next = items.find((x) => x.state === "next");
     const say = off || (!r.timetable ? "The timetable is not approved yet." : !items.length ? "You have no classes today."
       : cur ? `Now: ${place(cur)}, until ${cur.p1.end}` : next ? `Next: ${place(next)}, at ${next.p0.start}` : "Your classes are over for today.");
@@ -2307,10 +2375,14 @@ async function viewMy() {
   const grid = entityGrid(st, r.flats, "teacher", r.teacher.id, nm);
   if (di >= 0) grid.querySelectorAll("tbody > tr")[di]?.classList.add("is-today");
 
+  const old = saved ? Math.floor((Date.now() - saved.at) / 86400000) : 0;
   $main.replaceChildren(
-    pageHead(`Welcome, ${r.teacher.name}`, r.teacher.designation || "Faculty"),
-    LV.requestNotice(),
+    pageHead(saved ? r.teacher.name : `Welcome, ${r.teacher.name}`, r.teacher.designation || "Faculty"),
+    saved ? h("div", { class: "callout offline" + (old >= 3 ? " warn" : "") }, h("div", { class: "grow" }, h("b", null, slow ? "The server is slow to answer. " : "No internet. "),
+      `This is your timetable as saved on ${new Date(saved.at).toLocaleString("en-IN", { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" })}. ${slow ? "The page renews itself as soon as the server answers." : old >= 3 ? "It may have changed since then." : "Later changes are not in it."}`),
+    slow ? null : btn("Try again", "refresh", () => route())) : IN.waiting(),
     todayBox,
+    saved ? null : IN.offer(),
     h("div", { class: "fac-home" },
       card("My week", r.timetable ? `${r.term.name} · ${r.timetable.status === "final" ? "approved by the HOD" : "published"}` : "Shown when the HOD approves the timetable",
         h("div", null,
@@ -2318,7 +2390,7 @@ async function viewMy() {
           h("div", { class: "card-b print-area" }, printHeader(st, `Faculty time table — ${r.teacher.name}`), h("div", { class: "tablewrap" }, grid), signatures(st))),
         btn("Print", "printer", () => { document.body.classList.add("faculty-print"); window.print(); document.body.classList.remove("faculty-print"); }, "sm")),
       h("div", { class: "side" },
-        LV.summaryCard(leave),
+        saved ? null : LV.summaryCard(leave),
         card("Exam duties", upcoming.length ? `${upcoming.length} coming up` : null,
           h("div", null, upcoming.length ? upcoming.slice(0, 3).map(dutyRow) : none("clipboard", "You have no exam duties at present."),
             upcoming.length > 3 ? h("details", { class: "fac-more" }, h("summary", null, `${upcoming.length - 3} more`), upcoming.slice(3).map(dutyRow)) : null,

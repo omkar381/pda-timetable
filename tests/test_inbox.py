@@ -183,7 +183,9 @@ def test_circular_goes_to_the_department_and_reading_is_counted(env, sent, mails
     env["hod_cse"].post(f"/api/circulars/{c['id']}/withdraw", headers=H)
     assert not items(env["t2"], "circular") and env["hod_cse"].get("/api/circulars").json()[0]["withdrawn_at"]
     assert env["t2"].post(f"/api/circulars/mine/{c['id']}/read", headers=H).status_code == 404
-    env["t1"].post("/api/push/off", json={"endpoint": phone.endpoint}, headers=H)
+    # the next person on the same phone can switch the messages of the one before off
+    env["t2"].post("/api/push/off", json={"endpoint": phone.endpoint}, headers=H)
+    assert env["t1"].get("/api/push").json()["devices"] == 0
 
 
 def test_circular_checks(env):

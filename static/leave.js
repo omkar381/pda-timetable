@@ -11,10 +11,11 @@ export function init(ctx) {
 
 /* ------------------------------------------------------------------ small helpers */
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const fmtD = (iso) => { if (!iso) return ""; const [y, m, d] = iso.split("-"); return `${+d} ${MONTHS[+m - 1]} ${y}`; };
+export const fmtD = (iso) => { if (!iso) return ""; const [y, m, d] = iso.split("-"); return `${+d} ${MONTHS[+m - 1]} ${y}`; };
 const fmtRange = (a) => (a.start === a.end ? fmtD(a.start) + (a.half ? ` (${a.half === "FN" ? "forenoon" : "afternoon"})` : "") : `${fmtD(a.start)} – ${fmtD(a.end)}`);
+export const num = (x) => n(x);
 const n = (x) => (x === null || x === undefined ? "—" : (+x).toLocaleString("en-IN", { maximumFractionDigits: 2 }));
-const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+export const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const todayISO = () => iso(new Date());
 const STAGE = { hod: "HOD", principal: "Principal" };
 const ACTION = { submitted: "Applied", approved_stage: "Recommended", approved: "Approved", rejected: "Rejected", clarification: "Clarification asked",
@@ -30,7 +31,7 @@ export function plainText(s) {
     .replace(/\b(\d\d)-(\d\d)-(\d{4}) ([A-Z][a-z]{2}) P[IVX\d]+(?:[–-][IVX\d]+)? \(([^)]+)\) - ([^;.]+)/g, (_, d, m, y, day, time, rest) => `${day}, ${fmtD(`${y}-${m}-${d}`)}, ${time}: ${rest.replace(/ - /g, " · ")}`)
     .replace(/\b(\d+(?:\.\d+)?) ([a-z]+?)(y\(ies\)|\(e?s\))/g, (_, k, word, end) => `${k} ${word}${end[0] === "y" ? (k === "1" ? "y" : "ies") : k === "1" ? "" : end.slice(1, -1)}`);
 }
-const whenText = (ts) => {
+export const whenText = (ts) => {
   const d = new Date(ts * 1000);
   return d.toDateString() === new Date().toDateString() ? `Today, ${d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}` : U.fmtTime(ts);
 };
@@ -69,7 +70,7 @@ async function fetchBlob(url) {
 }
 
 // Preview (new tab with the browser's PDF / image viewer, which also prints), download, print.
-async function openFile(url, printIt = false) {
+export async function openFile(url, printIt = false) {
   try {
     const blob = await fetchBlob(url + (url.includes("?") ? "&" : "?") + "inline=1");
     const href = URL.createObjectURL(blob);
@@ -184,7 +185,6 @@ export function bell() {
     open = h("div", { class: "menu lv-notes" },
       h("div", { class: "nh" }, h("b", null, "Notifications"),
         h("span", { class: "row" },
-          "Notification" in window && Notification.permission === "default" ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); Notification.requestPermission(); } }, "Desktop alerts") : null,
           NOTE.unread ? h("a", { href: "#", onclick: async (e) => { e.preventDefault(); await U.api("POST", "/api/notifications/read", {}); await poll(); close(); } }, "Mark all read") : null)),
       NOTE.items.length ? NOTE.items.slice(0, 20).map((x) => h("div", { class: "mi" + (x.read ? "" : " unread"), onclick: async () => {
         close();
@@ -215,14 +215,15 @@ async function poll() {
   try {
     const r = await U.api("GET", "/api/notifications");
     const newest = r.items[0]?.id || 0;
-    if (NOTE.lastId !== null && newest > NOTE.lastId && "Notification" in window && Notification.permission === "granted") {
+    const fresh = NOTE.lastId !== null && newest > NOTE.lastId;
+    if (fresh && !U.pushed() && "Notification" in window && Notification.permission === "granted") {
       for (const x of r.items.filter((i) => i.id > NOTE.lastId && !i.read).slice(0, 3)) {
         try { new Notification(plainText(x.title), { body: plainText(x.body), icon: "/static/brand/pda-emblem.png", tag: "lv" + x.id }); } catch { /* not allowed here */ }
       }
     }
     NOTE = { unread: r.unread, items: r.items, lastId: newest };
     paintBell();
-    document.querySelectorAll(".lv-todo-count").forEach((x) => (x.textContent = ""));
+    if (fresh) document.dispatchEvent(new Event("tt-news")); // the open inbox follows
   } catch { /* offline or logged out */ }
 }
 
@@ -368,21 +369,6 @@ async function viewRequests() {
   const cards = requestCards(await U.api("GET", "/api/leave/me/requests"), viewRequests);
   M.replaceChildren(U.pageHead("Class requests", "Classes that colleagues ask you to take, and the ones you have asked for"),
     ...(cards.length ? cards : [U.card(null, null, h("div", { class: "empty-state" }, icon("users", 28), h("div", null, "No class requests at present.")))]));
-}
-
-/** On the timetable page: shown only while a colleague is waiting for an answer. */
-export function requestNotice() {
-  const box = h("div", { hidden: true });
-  U.api("GET", "/api/leave/me/requests").then((q) => {
-    const asked = q.received.filter((x) => x.status === "asked");
-    if (!asked.length) return;
-    const who = [...new Set(asked.map((x) => x.asker_name))];
-    box.hidden = false;
-    box.replaceChildren(h("div", { class: "callout" }, icon("users", 18),
-      h("div", { class: "grow" }, h("b", null, nameList(who)), ` asked you to take ${asked.length === 1 ? "a class" : `${asked.length} classes`}.`),
-      U.btn("See and answer", "chevronRight", () => (location.hash = "#/leave/requests"), "primary")));
-  }).catch(() => {});
-  return box;
 }
 
 // A small card for the faculty "My timetable" dashboard.
@@ -1284,9 +1270,17 @@ async function policyMail(body) {
       const v = await U.prompt("E-mail address", `Address of ${a.username} (leave applications are sent here)`, a.email || "");
       if (v !== null && v !== undefined) U.guarded(async () => { await U.api("PUT", `/api/users/${a.id}/email`, { email: v.trim() }); U.toast("Saved."); policyMail(body); });
     }, "sm") : null)));
+  const dg = await U.api("GET", "/api/digest");
+  const dgOn = h("input", { type: "checkbox", checked: dg.on }), dgAt = h("input", { type: "time", value: dg.time, min: "04:00", max: "11:59" });
+  const morning = U.card("Morning e-mail", "One mail a day with everything that waits for a person; nobody gets a mail when nothing waits", h("div", { class: "card-b row" },
+    h("label", { class: "row small" }, dgOn, "Send it on working days at"), dgAt,
+    U.btn("Save", "check", () => U.guarded(async () => { await U.api("PUT", "/api/digest", { on: dgOn.checked, time: dgAt.value }); U.toast("Saved."); }), "primary"),
+    U.btn("Send me mine now", null, () => U.guarded(async () => { const x = await U.api("POST", "/api/digest/me"); U.toast(x.sent ? "It is on its way to your address." : "Nothing is waiting for you, so there is no mail."); })),
+    h("span", { class: "muted small" }, !dg.mail ? "Works when mail is switched on below." : dg.last ? `Last done on ${fmtD(dg.last)}.` : "Not done yet.")));
   const ST = { sent: "ok", failed: "bad", queued: "warn", "not configured": "neutral" };
   body.replaceChildren(
     U.callout(r.settings.configured ? "Mail is on. Leave applications go to the HOD, decisions to teachers, class arrangements to substitutes." : "Mail is off. Everything works inside the system; switch it on to also send e-mail.", r.settings.configured ? "ok" : "info", "info"),
+    morning,
     h("div", { class: "grid2" },
       U.card("Outgoing mail (SMTP)", "For Gmail: smtp.gmail.com, port 587, STARTTLS, the Gmail address as user name and a 16-letter App Password", h("div", { class: "card-b stack" },
         h("label", { class: "row small" }, h("input", { type: "checkbox", checked: s.enabled, onchange: (e) => (s.enabled = e.target.checked) }), "Send e-mail"),

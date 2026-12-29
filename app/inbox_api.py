@@ -122,9 +122,10 @@ def build_router(current_user: Callable, load_term: Callable, leave_router) -> A
                 continue
             why = leave_problems(a, types, st)
             last = a["stage"] + 1 >= len(a["chain"])
-            covered = "no classes in these days" if not a["cover_total"] else f"all {many(a['cover_total'], 'class', 'classes')} covered" if a["cover_set"] == a["cover_total"] else ""
+            n = a["cover_total"]
+            covered = "No classes in these days" if not n else "The class is covered" if n == 1 else "Both classes are covered" if n == 2 else f"All {n} classes are covered"
             out.append({"id": f"leave-{a['id']}", "kind": "leave", "title": a["teacher_name"], "text": f"{a['type_name']}, {dates(a)}",
-                        "note": why[0] if why else covered[:1].upper() + covered[1:], "problems": why, "bulk": not why, "date": a["start"], "since": a["updated_at"], "link": f"#/leave/app/{a['id']}",
+                        "note": why[0] if why else covered, "problems": why, "bulk": not why, "date": a["start"], "since": a["updated_at"], "link": f"#/leave/app/{a['id']}",
                         "app": {k: a[k] for k in ("id", "revision", "days", "reason", "contact", "designation", "department", "type_name", "type_code", "start", "end", "half", "paid", "created_at", "cover_total", "cover_set")},
                         "verb": "Approve" if last else "Recommend"})
         return out
@@ -148,7 +149,7 @@ def build_router(current_user: Callable, load_term: Callable, leave_router) -> A
                 lines.append({"date": x["date"], "day": i.get("day", ""), "time": i.get("time", ""), "label": x["label"], "sections": x["sections"], "rooms": i.get("rooms_text", "")})
             f = lines[0]
             out.append({"id": f"classes-{aid}", "kind": "classes", "title": f"{many(len(xs), 'class', 'classes')} without a teacher", "text": f"{xs[0]['teacher_name']} is on leave",
-                        "note": f"First: {day(f['date'])}, {f['time']}, {f['label']}", "problems": [], "bulk": False, "date": f["date"], "since": xs[0]["decided_at"] or 0, "link": f"#/leave/app/{aid}", "lines": lines})
+                        "note": ("First: " if len(xs) > 1 else "") + f"{day(f['date'])}, {f['time']}, {f['label']}", "problems": [], "bulk": False, "date": f["date"], "since": xs[0]["decided_at"] or 0, "link": f"#/leave/app/{aid}", "lines": lines})
         return out
 
     def waiting_exams(today: str) -> list[dict]:
@@ -400,7 +401,7 @@ def build_router(current_user: Callable, load_term: Callable, leave_router) -> A
 
     @r.post("/api/push/off")
     def push_off(body: EndpointIn, user: dict = Depends(current_user)):
-        push.remove(body.endpoint, user["id"])
+        push.remove(body.endpoint)  # also when the person before on this device had turned them on; only the device itself knows its address
         return {"ok": True}
 
     @r.post("/api/push/test")

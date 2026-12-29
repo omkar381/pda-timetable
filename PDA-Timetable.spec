@@ -8,6 +8,7 @@ binaries = []
 hiddenimports = ['app.main']
 datas += collect_data_files('reportlab')
 hiddenimports += collect_submodules('uvicorn')
+hiddenimports += collect_submodules('cryptography')  # app/push.py loads it only when a message is sent
 tmp_ret = collect_all('ortools')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('webview')

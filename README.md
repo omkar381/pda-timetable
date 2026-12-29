@@ -295,6 +295,19 @@ token with *Contents: Read and write* on that repository only). `/healthz` shows
 time of the last save. Demo data is added only when nothing was restored.
 
 
+### Inbox, circulars, phone messages, offline timetable (v2.9.0)
+
+- **Inbox** (`app/inbox_api.py`, `static/inbox.js`): first page of the HOD and the principal. Leave, classes without a teacher and
+  examinations with errors, the most urgent first. Applications without a problem can be approved together. The list of terms moved
+  to *Academic terms* (`#/terms`).
+- **Circulars** (`app/circulars.py`): to all, to departments, to chosen teachers or to the HODs, with an attachment. Teachers confirm
+  with *I have read this*; the sender sees who has not and can send a reminder.
+- **Phone messages** (`app/push.py`): Web Push, without an outside account or fee. Needs HTTPS. The key of the server is made at the first
+  use and kept in the database; if the database is lost, everybody has to turn messages on again. iPhone: only after *Add to Home Screen*.
+- **Morning e-mail:** 07:30 Indian time on working days, only to people for whom something waits. *Leave rules -> E-mail* changes the time.
+  The server must be awake at that hour (on a free host a pinger is needed); if it wakes later, the mail goes out then, until noon.
+- **Without internet:** a teacher's own timetable is kept on the device after each visit and removed at logout.
+
 ### Colleague requests, analysis and examinations (v2.8.0)
 
 - **Leave with consent.** The form shows every class that would be missed and the teachers who are free. The applicant asks a
