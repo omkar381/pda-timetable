@@ -30,6 +30,10 @@ HOLIDAYS = [("01-26", "Republic Day"), ("05-01", "May Day"), ("08-15", "Independ
 
 def enabled() -> bool:
     """On by default on Render (it sets RENDER=true); TT_MOCK_DATA=0 / 1 decides everywhere."""
+    from . import golive
+
+    if golive.since():  # the college works with this data: never again invented records, whatever the setting says
+        return False
     v = os.environ.get("TT_MOCK_DATA", "").strip()
     return v == "1" if v else bool(os.environ.get("RENDER"))
 
@@ -40,7 +44,9 @@ def password() -> str:
 
 def start(app) -> None:
     """Seed in the background so the server answers its health check at once."""
-    if not enabled() or store.list_terms():
+    from . import backup
+
+    if not enabled() or store.list_terms() or backup.status().get("restore_failed"):  # data exists but could not be fetched: do not invent any
         return
     threading.Thread(target=_run, args=(app,), name="mock-seed", daemon=True).start()
 
@@ -95,7 +101,8 @@ def _mock_pdf(title: str, lines: list[str]) -> bytes:
     return buf.getvalue()
 
 
-def seed(app) -> int:
+def seed(app, again: bool = False) -> int:
+    """`again`: the term and the logins exist; only the leave records and circulars are made anew, with dates counted from today."""
     today = dt.date.today()
     pw = auth.hash_password(password())
     su = next((u for u in store.list_users_full() if u["role"] == "superadmin"), None)
@@ -106,7 +113,8 @@ def seed(app) -> int:
     office = _Client(app, su)
 
     # 1. demo term with the hand-made final timetable
-    tid = office.call("POST", "/api/terms/demo")["id"]
+    old = next((t for t in store.list_terms() if t["name"].startswith("DEMO")), None) or next(iter(store.list_terms()), None)
+    tid = old["id"] if again and old else office.call("POST", "/api/terms/demo")["id"]
 
     # 2. logins: principal and every faculty member (username = short name, e.g. radha_b)
     prin = _user(PRINCIPAL[0], "principal", pw)
@@ -255,6 +263,21 @@ def seed(app) -> int:
         d = nth_work_day(9)
         ask_colleagues("Radha B", d, d, answer=False)
 
-    for fn in (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11):
+    # circulars from the HOD: one that some teachers have read, one new
+    def circular(title: str, body: str) -> int:
+        r = hodc.c.request("POST", "/api/circulars", headers=hodc.h, data={"title": title, "body": body, "to": "all"})
+        if r.status_code != 200:
+            raise RuntimeError(r.text[:200])
+        return r.json()["id"]
+
+    def s12():
+        cid = circular("Internal test marks", "Please enter the marks of the internal test by Saturday and hand the answer books to the office.")
+        for key in ("Shailaja", "Santosh B", "Priyanka N", "Sushmita"):
+            client_for(key).call("POST", f"/api/circulars/mine/{cid}/read")
+
+    def s13():
+        circular("Department meeting", "All teachers meet in the seminar hall on the next working day at 3.15 in the afternoon.")
+
+    for fn in (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13):
         step(fn)
     return made

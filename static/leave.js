@@ -211,7 +211,7 @@ function paintBell() {
   }
 }
 
-async function poll() {
+export async function poll() {
   try {
     const r = await U.api("GET", "/api/notifications");
     const newest = r.items[0]?.id || 0;

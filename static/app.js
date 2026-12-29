@@ -5,6 +5,7 @@ import * as AN from "./insight.js";
 import * as SEAT from "./seating.js";
 import * as IN from "./inbox.js";
 import * as PH from "./phone.js";
+import * as GO from "./golive.js";
 
 /* ====================================================================== basics */
 const $main = document.getElementById("main");
@@ -136,10 +137,10 @@ async function prompt(title, label, value = "") {
 }
 
 // Downloads go through fetch so the login token is sent (works on any host).
-async function download(url) {
+async function download(url, body = null) { // with a body: a POST whose answer is the file
   toast("Preparing your download…");
   try {
-    const r = await fetch(API_BASE + url, { headers: authHeaders(), credentials: API_BASE ? "include" : "same-origin" });
+    const r = await fetch(API_BASE + url, { ...(body ? { method: "POST", body: JSON.stringify(body) } : {}), headers: { ...authHeaders(), ...(body ? { "Content-Type": "application/json", "X-TT": "1" } : {}) }, credentials: API_BASE ? "include" : "same-origin" });
     if (!r.ok) {
       let msg = `Download failed (${r.status})`;
       try { msg = (await r.json()).detail || msg; } catch { /* not json */ }
@@ -164,7 +165,7 @@ async function download(url) {
         [{ label: "Close", value: null }, { label: "Show in folder", value: "folder" }, { label: "Open file", value: "open", primary: true }]);
       if (v === "open") window.pywebview.api.open_file(path);
       if (v === "folder") window.pywebview.api.show_in_folder(path);
-      return;
+      return true;
     }
     const href = URL.createObjectURL(blob);
     const a = h("a", { href, download: name });
@@ -172,6 +173,7 @@ async function download(url) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(href), 30000);
+    return true;
   } catch (e) {
     toast(e.message, true);
   }
@@ -259,6 +261,7 @@ IN.init({ api, toast, guarded, confirmBox, btn, pageHead, card, callout, badge, 
 PH.init({ api, toast, guarded, btn, download, me: () => ME, version: () => VERSION, isPhone: () => isPhone(), isIOS: () => isIOS(), isStandalone: () => isStandalone(), canInstall: () => !!INSTALL_PROMPT || isPhone(), installApp: () => installApp(),
   route: () => route(), logout: () => logout(), setToken, minutes: (t) => periodMinutes(t), loadDay: () => DAY.load(), saveDay: (x) => DAY.save(x.my, x.leave, x.covers, x.days) });
 AN.init({ api, guarded, btn, pageHead, card, callout, badge, download });
+GO.init({ api, guarded, btn, pageHead, card, callout, confirmBox, toast, download, recount: () => { IN.forget(); renderSide(); LV.poll(); } });
 SEAT.init({ api, toast, guarded, modal, confirmBox, btn, pageHead, card, callout, download, fmtTime, canEdit: () => canEdit() });
 
 // Installable app (PWA): the faculty can add it to the phone's home screen.
@@ -401,7 +404,8 @@ function renderSide() {
     );
   }
   if (isLeaveOffice()) items.push(drop("Leave", "calX", ["leave", "leave-cal", "leave-bal", "leave-rep", "leave-apply", "leave-pol"], LV.menuItems(NAV)), link("Circulars", "file", "#/circulars", "circulars"));
-  if (isAdmin()) items.push(drop("Administration", "shield", ["users"], [h("a", { href: "#/users", class: NAV === "users" ? "on" : "" }, icon("users", 15), "Users & activity log")]));
+  if (isAdmin()) items.push(drop("Administration", "shield", ["users", "golive"], [h("a", { href: "#/users", class: NAV === "users" ? "on" : "" }, icon("users", 15), "Users & activity log"),
+    h("a", { href: "#/golive", class: NAV === "golive" ? "on" : "" }, icon("check", 15), "Demo and real use")]));
   items.push(h("span", { class: "spacer" }), searchBox());
   $menu.classList.toggle("long", !!CTX);
   $menu.replaceChildren(...items.filter(Boolean));
@@ -486,6 +490,12 @@ async function showPage() {
     if (parts[0] === "leave") return await LV.route(parts);
     if (parts[0] === "circulars" && isLeaveOffice()) return await IN.circulars(parts, alive);
     if (parts[0] === "users") return await viewUsers();
+    if (parts[0] === "golive" && isAdmin()) {
+      NAV = "golive";
+      renderSide();
+      setCrumbs([{ label: "Administration" }, { label: "Demo and real use" }]);
+      return await GO.view($main, alive);
+    }
     if (parts[0] === "account") return viewAccount();
     if (parts[0] === "login") {
       location.hash = "#/";

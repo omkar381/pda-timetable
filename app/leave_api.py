@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from . import cie, cover, mailer
+from . import cie, cover, keep, mailer
 from . import leave as L
 from . import store
 from .substitute import Engine, Taken
@@ -159,11 +159,12 @@ def build_router(H: Helpers) -> APIRouter:
 
     @contextmanager
     def scope():
-        """Inside a scope the (slow) lookups of terms, timetables and engines are remembered; the scope is per request thread."""
+        """Inside a scope the (slow) lookups of terms, timetables and engines are remembered. They are kept for the next requests too, until a
+        term, a timetable or an examination changes (keep.py): nobody may change what they return."""
         _tl.depth = getattr(_tl, "depth", 0) + 1
-        if _tl.depth == 1:
-            _tl.memo = {}
         try:
+            if _tl.depth == 1:
+                _tl.memo = keep.current()
             yield
         finally:
             _tl.depth -= 1
@@ -190,12 +191,10 @@ def build_router(H: Helpers) -> APIRouter:
         @functools.wraps(fn)
         def g(*a):
             if getattr(_tl, "depth", 0) == 0:
-                return fn(*a)
+                with scope():
+                    return g(*a)
             k = (fn.__name__,) + a
-            m = _tl.memo
-            if k not in m:
-                m[k] = fn(*a)
-            return m[k]
+            return keep.once(_tl.memo, k, lambda: fn(*a))
         return g
 
     def lt(term_id: int):
@@ -204,9 +203,6 @@ def build_router(H: Helpers) -> APIRouter:
     @memo
     def _lt(term_id: int):
         return H.load_term(term_id)
-
-    def eng_cache() -> dict:
-        return _tl.memo.setdefault("eng", {}) if getattr(_tl, "depth", 0) else {}
 
     @memo
     def all_terms() -> list[dict]:
@@ -291,6 +287,7 @@ def build_router(H: Helpers) -> APIRouter:
                         ext["exam"][(key, iso)].extend(ivs)
         return ext
 
+    @memo
     def engine_in(term_id: int) -> tuple[Optional[Engine], Optional[str]]:
         """The allotment engine of a term (its Final / published timetable + every CIE test + what shared faculty do elsewhere)."""
         try:
@@ -343,11 +340,9 @@ def build_router(H: Helpers) -> APIRouter:
                 by_term.setdefault(o["term_id"], (o, []))[1].append(d)
         out = []
         for idx, (tid, (o, ds)) in enumerate(sorted(by_term.items())):
-            ec = eng_cache()
-            eng = ec.get(tid) or engine_in(tid)[0]
+            eng = engine_in(tid)[0]
             if not eng:
                 continue
-            ec[tid] = eng
             for sl in eng.slots(o["teacher_id"], ds, half, with_ext=False):
                 if idx and sl.kind == "class":
                     sl.period += 20 * idx  # keep (date, period) unique when two terms are in force

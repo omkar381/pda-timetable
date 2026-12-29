@@ -559,6 +559,8 @@ def _ledger_sum(c, teacher: str, code: str, ykey: str) -> float:
 
 
 def _ledger_add(c, teacher: str, code: str, ykey: str, kind: str, days: float, ref: str, reason: str = "", actor: str = None, app_id: int = None) -> bool:
+    if c.execute("SELECT 1 FROM leave_ledger WHERE ref=?", (ref,)).fetchone():
+        return False  # there already: only looking at a balance must not write to the database
     cur = c.execute("INSERT OR IGNORE INTO leave_ledger(teacher_key, type_code, year_key, ts, kind, days, app_id, ref, reason, actor) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (teacher, code, ykey, time.time(), kind, round(days, 2), app_id, ref, reason, actor))
     return cur.rowcount == 1

@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import analysis, auth, cie, inbox_api, jobs, leave, meta, search, store
+from . import analysis, auth, cie, golive, inbox_api, jobs, keep, leave, meta, search, store
 from . import backup as cloud_backup
 from . import seating
 from .checker import (
@@ -174,6 +174,8 @@ def current_user(request: Request) -> dict:
     if user is None:
         uid = request.session.get("uid")
         user = store.get_user_by_id(uid) if uid else None
+        if user and request.session.get("pw") != auth.password_mark(user):  # the password was changed or reset since: log in again
+            user = None
     if not user:
         raise HTTPException(401, "Please log in.")
     if not user.get("active", 1):
@@ -216,7 +218,7 @@ def login(body: LoginIn, request: Request):
         raise HTTPException(403, "This account has been deactivated. Ask the HOD.")
     login_throttle.ok(key)
     request.session.clear()
-    request.session["uid"] = user["id"]
+    request.session["uid"], request.session["pw"] = user["id"], auth.password_mark(user)
     store.audit(user["username"], "login")
     return {"username": user["username"], "role": user["role"], "must_change": bool(user.get("must_change")), "token": auth.make_token(user)}
 
@@ -241,7 +243,7 @@ class PasswordIn(BaseModel):
 
 
 @app.post("/api/me/password")
-def change_password(body: PasswordIn, user: dict = Depends(current_user)):
+def change_password(body: PasswordIn, request: Request, user: dict = Depends(current_user)):
     if not auth.verify_password(body.old, user["pw_hash"]):
         raise HTTPException(400, "Current password is wrong.")
     try:
@@ -251,6 +253,8 @@ def change_password(body: PasswordIn, user: dict = Depends(current_user)):
     store.set_password(user["id"], auth.hash_password(body.new))
     store.audit(user["username"], "password_changed")
     fresh = store.get_user_by_id(user["id"])
+    if request.session.get("uid") == user["id"]:
+        request.session["pw"] = auth.password_mark(fresh)
     return {"ok": True, "token": auth.make_token(fresh)}
 
 
@@ -1451,11 +1455,11 @@ def faculty_accounts(tid: int, body: FacultyAccountsIn, user: dict = Depends(nee
 def _teacher_term(key: str):
     """The term whose timetable this teacher follows today: in force by its dates, then without dates, then any with a timetable, then the newest."""
     import datetime as _d
-    k, today = (key or "").strip().lower(), _d.date.today().isoformat()
+    k, today, kept = (key or "").strip().lower(), _d.date.today().isoformat(), keep.current()
     best = None
     for t in store.list_terms():
         try:
-            term, data = load_term(t["id"])
+            term, data = keep.once(kept, ("term", t["id"]), lambda: load_term(t["id"]))
         except HTTPException:  # one damaged old term must not take every teacher's page down
             continue
         tch = next((x for x in data.teachers if (x.short or x.name).strip().lower() == k), None)
@@ -1481,20 +1485,21 @@ def my_timetable(user: dict = Depends(current_user)):
     tts = store.list_timetables(term["id"])
     pick = store.in_force(tts)
     flats_out = []
+    kept = keep.current()
     if pick:
-        tt = load_tt(pick["id"])
-        flats, _, _ = tt_flats(data, tt)
+        flats = keep.once(kept, ("flats", pick["id"]), lambda: tt_flats(data, load_tt(pick["id"]))[0])
         flats_out = [flat_dict(f) for f in flats if tch.id in f.teachers]
-    duties = []
-    for row in store.list_tests(term["id"]):
-        try:
-            plan = cie.TestPlan.model_validate(row["plan"])
-            view = cie.build(data, plan)
-        except Exception:
-            continue
-        for d in view["duties"]:
-            if d["teacher"] == tch.id:
-                duties += [{**x, "test": row["name"]} for x in d["items"]]
+
+    def all_duties() -> list[tuple]:
+        out = []
+        for row in store.list_tests(term["id"]):
+            try:
+                view = cie.build(data, cie.TestPlan.model_validate(row["plan"]))
+            except Exception:
+                continue
+            out += [(d["teacher"], row["name"], d["items"]) for d in view["duties"]]
+        return out
+    duties = [{**x, "test": name} for who, name, items in keep.once(kept, ("duties", term["id"]), all_duties) if who == tch.id for x in items]
     duties.sort(key=lambda x: (x["date"], cie._minutes(x["start"])))
     st = data.settings
     return {
@@ -2029,6 +2034,7 @@ RECONCILE["fn"] = _leave_router.reconcile_fn
 app.include_router(_leave_router)
 _inbox_router = inbox_api.build_router(current_user, load_term, _leave_router)
 app.include_router(_inbox_router)
+app.include_router(golive.build_router(need, app))
 
 
 @app.get("/sw.js")
@@ -2060,6 +2066,15 @@ def public_page(token: str):
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.on_event("startup")
+async def _few_at_a_time() -> None:
+    """Requests that are worked on at the same moment; the others wait a little. The usual 40 would each hold a timetable in memory,
+    and a server with 512 MB is stopped when a whole department opens the app together."""
+    from anyio import to_thread
+
+    to_thread.current_default_thread_limiter().total_tokens = max(2, int(os.environ.get("TT_THREADS", "8") or 8))
 
 
 @app.on_event("startup")

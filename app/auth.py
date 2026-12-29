@@ -34,10 +34,16 @@ DEFAULT_SUPERADMIN = ("omkar", "omkarpada@123")
 DEFAULT_ADMIN = ("hod_cse", "pdacek@1956")
 
 
+# One password check needs 16 MB for a moment. When the whole department logs in at nine o'clock, they take turns, so a small server
+# does not run out of memory.
+_turn = threading.BoundedSemaphore(2)
+
+
 def hash_password(pw: str) -> str:
     salt = secrets.token_bytes(16)
     n, r, p = 2**14, 8, 1
-    dk = hashlib.scrypt(pw.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=32)
+    with _turn:
+        dk = hashlib.scrypt(pw.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=32)
     return f"scrypt${n}${r}${p}${salt.hex()}${dk.hex()}"
 
 
@@ -46,7 +52,8 @@ def verify_password(pw: str, stored: str) -> bool:
         algo, n, r, p, salt, dk = stored.split("$")
         if algo != "scrypt":
             return False
-        got = hashlib.scrypt(pw.encode("utf-8"), salt=bytes.fromhex(salt), n=int(n), r=int(r), p=int(p), dklen=len(dk) // 2)
+        with _turn:
+            got = hashlib.scrypt(pw.encode("utf-8"), salt=bytes.fromhex(salt), n=int(n), r=int(r), p=int(p), dklen=len(dk) // 2)
         return hmac.compare_digest(got.hex(), dk)
     except Exception:
         return False
@@ -94,6 +101,11 @@ def secret_key() -> str:
 
 def _serializer() -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(secret_key(), salt="tt-login")
+
+
+def password_mark(user: dict) -> str:
+    """Goes into the login cookie, so that a reset or changed password ends the other sessions. (Not a part of the password's hash itself.)"""
+    return hashlib.sha256(user["pw_hash"].encode()).hexdigest()[:16]
 
 
 def make_token(user: dict) -> str:

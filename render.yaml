@@ -26,10 +26,11 @@ services:
       # TT_ADMIN_PASSWORD here to override them).
       - key: TT_SOLVER_WORKERS
         value: "2"
-      # online demo: fill an empty database with mock data at start (app/mock.py; on by default on Render,
-      # set TT_MOCK_DATA=0 for real use). Demo logins use TT_MOCK_PASSWORD (default in app/mock.py).
+      # "1" fills an EMPTY database with invented records at start (app/mock.py). Off: the college's data must never be
+      # replaced by a demo. Demo records that are in the data already are renewed or removed under
+      # Administration > Demo and real use.
       - key: TT_MOCK_DATA
-        value: "1"
+        value: "0"
       # permanent data on the free plan: saved to a PRIVATE GitHub repository every minute and restored
       # at start (app/backup.py). TT_BACKUP_TOKEN = fine-grained token, Contents read/write on that repo only.
       - key: TT_BACKUP_REPO
