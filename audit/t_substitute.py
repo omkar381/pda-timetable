@@ -266,13 +266,16 @@ def test_SB08_substitute_who_later_takes_leave_is_replaced_not_kept():
 
 def test_SB09_manual_substitute_validation_and_lock():
     w = sw()
-    date = next_date()
-    i = absent(w, ["T1"], date)["T1"]
-    rows = [r for r in w.subs(i)]
     data = w.term_data()
     tt = final_tt(w.tid)
     spans = period_spans(data.settings)
     me = next(t.id for t in data.teachers if t.short == w.key("T1"))
+    # a generated timetable can leave a teacher without any class on a weekday
+    date = next(d for d in (next_date() for _ in range(5)) if expected_class_slots(data, tt["entries"], me, d, ""))
+    i = absent(w, ["T1"], date)["T1"]
+    rows = [r for r in w.subs(i)]
+    assert rows, "classes on the day of the leave, but no arrangement"
+    busy = []
     # an hour of the absence in which a colleague has a class of their own (not every hour of a generated timetable has one)
     for r0 in rows:
         s0, e0 = spans[r0["period"]][0], spans[min(len(spans) - 1, r0["period"] + (r0["duration"] or 1) - 1)][1]
@@ -553,3 +556,18 @@ def test_SB20_shared_teacher_own_leave_covers_classes_of_both_terms():
     w.decide(i, "approve")
     n = len(w.subs(i))
     assert n == 2, f"shared teacher teaches in two departments that day (2 classes) but only {n} affected class(es) were accounted for"
+
+
+# ---------------------------------------------------------------- SB21 every class of an absence gets its arrangement, no more and no less
+def test_SB21_every_teacher_every_weekday_has_exactly_its_classes_arranged():
+    w = sw()
+    data, tt = w.term_data(), final_tt(w.tid)
+    keys = {w.key(f"T{n}"): f"T{n}" for n in range(1, len(data.teachers) + 1)}
+    checked = 0
+    for t in data.teachers:
+        for d in (next_date() for _ in range(5)):
+            want = sorted((iso, p) for iso, p in expected_class_slots(data, tt["entries"], t.id, d, ""))
+            app = absent(w, [keys[t.short]], d)[keys[t.short]]
+            assert sorted((r["date"], r["period"]) for r in w.subs(app)) == want, (t.short, d)
+            checked += len(want)
+    assert checked > 20
