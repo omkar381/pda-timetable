@@ -337,6 +337,7 @@ body.tp-login .login-form { padding: 26px 22px; } body.tp-login .login-form h2 {
 body.tp-login .login-form input { min-height: 52px; border-radius: 10px; border: 1px solid #83908d; font: 400 17px "Mona Sans", system-ui, sans-serif; background: #fff; }
 body.tp-login .login-form button.primary { background: #2a2d2e; border-color: #2a2d2e; border-radius: 12px; min-height: 54px; font: 650 17px "Mona Sans", system-ui, sans-serif; } body.tp-login .login-form input:focus { border-color: #2a2d2e; box-shadow: none; outline: 2px solid #2a2d2e; } body.tp-login .login-form label button, body.tp-login .login-form .pw button { color: #2a2d2e; }
 body.tp-login .login-form button.install-app { background: #fff; border: 1.5px solid #969b9a; color: #2a2d2e; border-radius: 12px; min-height: 52px; font: 650 16px "Mona Sans", system-ui, sans-serif; }
+body.tp-login .login-form button:not(.primary):not(.install-app) { color: #14201f; }
 body.tp-login .login-form .note { font-size: 15px; color: #56625f; }
 
 /* ---------- print: the timetable sheet, the same as on the website */
