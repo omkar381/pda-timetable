@@ -295,6 +295,19 @@ token with *Contents: Read and write* on that repository only). `/healthz` shows
 time of the last save. Demo data is added only when nothing was restored.
 
 
+### From the demo to real use (v2.10.0)
+
+- **Administration > Demo and real use** (`app/golive.py`, `static/golive.js`), for the super admin. *Make fresh demo records* renews the
+  invented leave records and circulars with dates counted from today. *Start real use* is done once: it removes those records, keeps
+  timetables, master data, examinations, holidays, rules and the accounts of the super admin and the HOD, and gives every teacher and the
+  principal a first password of their own, on slips to print. After that neither step can run again, and `TT_MOCK_DATA` has no effect.
+  *Make new slips* gives new first passwords to those who have not logged in yet.
+- **Small servers:** at most 8 requests are worked on together (`TT_THREADS`), password checks take turns, and prepared timetables are kept
+  in memory until a term, timetable or examination changes (`app/keep.py`; what it returns is shared, so never change it). Measured in a
+  container with 512 MB: 58 teachers logging in at the same second, all exports and the generator peak at about 320 MB. With 0.5 CPU everybody
+  is in after 17 seconds; with the 0.1 CPU of a free plan it takes about a minute and a half.
+- A changed or reset password ends the other sessions of that account.
+
 ### The teachers' phone app (v2.10.0)
 
 - **Who sees it:** a teacher's login on a phone, in the browser or installed from *Add to Home screen*. At a computer or on a tablet teachers
