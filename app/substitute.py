@@ -89,8 +89,9 @@ class Taken:
     def add(self, key: str, date: str, start: int, end: int, periods: int = 1) -> None:
         k = key.lower()
         self.iv[(k, date)].append((start, end))
-        self.count[k] += 1
-        self.extra_load[(k, date)] += periods
+        if periods:  # 0: busy at that time without teaching (a short permission)
+            self.count[k] += 1
+            self.extra_load[(k, date)] += periods
 
     def clash(self, key: str, date: str, start: int, end: int) -> bool:
         return any(s < end and start < e for s, e in self.iv.get((key.lower(), date), ()))

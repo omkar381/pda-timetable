@@ -922,8 +922,8 @@ async function viewCalendar(month) {
     const [y, mm] = m.split("-").map(Number);
     const prev = new Date(y, mm - 2, 1), next = new Date(y, mm, 1);
     box.replaceChildren(
-      h("div", { class: "toolbar" }, U.btn("", "chevronLeft", () => (location.hash = `#/leave/calendar/${iso(prev).slice(0, 7)}`), "sm"),
-        h("b", { style: "min-width:140px;text-align:center" }, `${MONTHS[mm - 1]} ${y}`), U.btn("", "chevronRight", () => (location.hash = `#/leave/calendar/${iso(next).slice(0, 7)}`), "sm"),
+      h("div", { class: "toolbar" }, U.btn("", "chevronLeft", () => (location.hash = `#/leave/calendar/${iso(prev).slice(0, 7)}`), "sm", { title: "Previous month" }),
+        h("b", { style: "min-width:140px;text-align:center" }, `${MONTHS[mm - 1]} ${y}`), U.btn("", "chevronRight", () => (location.hash = `#/leave/calendar/${iso(next).slice(0, 7)}`), "sm", { title: "Next month" }),
         U.btn("This month", null, () => (location.hash = "#/leave/calendar"), "sm"),
         deps.length > 1 ? h("select", { onchange: (e) => { dept = e.target.value; sessionStorage.setItem("lv_dept", dept); load(); } }, h("option", { value: "" }, "All departments"), deps.map((d) => h("option", { value: d, selected: d === dept }, d))) : null,
         h("span", { class: "grow" }),
@@ -1162,7 +1162,7 @@ async function policyBlackouts(body) {
       h("div", null, U.btn("Add", "plus", () => U.guarded(async () => { await U.api("POST", "/api/leave/blackouts", { start: a.value, end: b.value || a.value, name: nm.value, mode: mode.value, types: [...chosen] }); U.toast("Saved."); reload(); }), "primary")))),
     U.card("Restricted periods", null, table(["From", "To", "Name", "Mode", "Leave types", ""], list.map((x) => h("tr", null, h("td", null, fmtD(x.start)), h("td", null, fmtD(x.end)), h("td", null, x.name),
       h("td", null, x.mode === "block" ? U.badge("Blocked", "bad") : U.badge("Warn", "warn")), h("td", { class: "small" }, x.types.length ? x.types.join(", ") : "All"),
-      h("td", null, U.btn("", "trash", () => U.guarded(async () => { await U.api("DELETE", `/api/leave/blackouts/${x.id}`); reload(); }), "sm danger")))), "None.")));
+      h("td", null, U.btn("", "trash", () => U.guarded(async () => { await U.api("DELETE", `/api/leave/blackouts/${x.id}`); reload(); }), "sm danger", { title: "Delete" })))), "None.")));
 }
 
 async function policySettings(body) {
@@ -1236,8 +1236,8 @@ async function viewArrangements(date) {
   M.replaceChildren(
     h("div", { class: "print-head" }, h("img", { src: "/static/brand/pda-emblem.png", alt: "" }), h("div", { class: "ph" }, h("div", { class: "ph1" }, r.institution || ""),
       h("div", { class: "ph2" }, "Class arrangement for teachers on leave"), h("div", { class: "ph3" }, `${r.weekday}, ${fmtD(day)}`))),
-    U.pageHead("Class arrangements", `${r.weekday}, ${fmtD(day)}`, [U.btn("", "chevronLeft", () => go(-1), "sm"), U.btn("Today", null, () => (location.hash = "#/leave/arrangements"), "sm"),
-      U.btn("", "chevronRight", () => go(1), "sm"), h("input", { type: "date", value: day, onchange: (e) => e.target.value && (location.hash = `#/leave/arrangements/${e.target.value}`) }),
+    U.pageHead("Class arrangements", `${r.weekday}, ${fmtD(day)}`, [U.btn("", "chevronLeft", () => go(-1), "sm", { title: "Previous day" }), U.btn("Today", null, () => (location.hash = "#/leave/arrangements"), "sm"),
+      U.btn("", "chevronRight", () => go(1), "sm", { title: "Next day" }), h("input", { type: "date", value: day, onchange: (e) => e.target.value && (location.hash = `#/leave/arrangements/${e.target.value}`) }),
       U.btn("Print slip", "printer", () => window.print(), "primary")]),
     r.unfilled ? U.callout(`${r.unfilled} class(es) have no substitute. Open the leave application and choose a teacher, or press “Allot automatically”.`, "warn", "alert") : null,
     U.card("On leave today", null, h("div", { class: "card-b row" }, r.on_leave.length ? r.on_leave.map((x) => h("span", { class: "chip" }, `${x.teacher_name} · ${x.type_code}${x.half ? " " + x.half : ""}`)) : h("span", { class: "muted" }, "Nobody is on approved leave."))),

@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import cie, circulars, cover, mailer, meta, push, store
+from . import cie, circulars, cover, desk, mailer, meta, push, store
 from . import leave as L
 
 REMIND_GAP = 3600  # one reminder an hour
@@ -176,6 +176,20 @@ def build_router(current_user: Callable, load_term: Callable, leave_router) -> A
                             "date": min(d for d in x["plan"]["dates"] if d >= today), "since": x["updated_at"], "link": f"#/test/{x['id']}"})
         return out
 
+    def waiting_desk(user: dict) -> list[dict]:
+        """Problem reports and short permissions (desk.py)."""
+        xs, out = desk.waiting(X.scope_deps(user)), []
+        for x in xs:
+            it = {"id": f"desk-{x['id']}", "kind": x["kind"], "bulk": False, "since": x["created_at"], "link": f"#/requests/{x['id']}", "request": x}
+            if x["kind"] == "permission":
+                cl = x["classes"]
+                why = [f"{many(len(cl), 'class', 'classes')} in this time: " + ", ".join(" ".join(p for p in (c["label"], c["sections"]) if p) for c in cl)] if cl else []
+                out.append({**it, "title": x["teacher_name"], "text": f"Short permission, {x['when']}", "note": why[0] if why else "No class in this time", "problems": why, "date": x["date"]})
+            else:
+                again = {y["teacher_name"] for y in xs if y["id"] != x["id"] and y["place"] and y["place"].lower() == x["place"].lower() and y["user_id"] != x["user_id"]}
+                out.append({**it, "title": x["title"], "text": f"{x['teacher_name']}: {x['text']}"[:160], "note": f"Also reported by {names(sorted(again))}" if again else "", "problems": [], "date": None})
+        return out
+
     def waiting_circulars(user: dict) -> list[dict]:
         return [{"id": f"circular-{x['id']}", "kind": "circular", "title": x["title"], "text": f"Circular from {sender(x)}", "note": "", "problems": [], "bulk": False, "date": None,
                  "since": x["created_at"], "link": f"#/circulars/{x['id']}", "circular": x} for x in circulars.received(user["id"], unread_only=True)]
@@ -207,7 +221,7 @@ def build_router(current_user: Callable, load_term: Callable, leave_router) -> A
         elif user["role"] in ("admin", "superadmin", "principal"):
             out += waiting_leave(user)
             if user["role"] != "principal":
-                out += waiting_classes(user, t) + waiting_exams(t)
+                out += waiting_classes(user, t) + waiting_exams(t) + waiting_desk(user)
         for x in out:
             x["days"] = (dt.date.fromisoformat(x["date"]) - today).days if x["date"] else None
         return sorted(out, key=lambda x: (x["date"] or t, x["since"]))  # the nearest date first; a circular counts as today
@@ -416,7 +430,7 @@ def build_router(current_user: Callable, load_term: Callable, leave_router) -> A
 
     # ------------------------------------------------------------ the morning e-mail
 
-    WORD = {"leave": "Leave", "classes": "Classes", "exam": "Examination", "request": "Class request", "question": "Question", "circular": "Circular"}
+    WORD = {"leave": "Leave", "classes": "Classes", "exam": "Examination", "request": "Class request", "question": "Question", "circular": "Circular", "problem": "Problem report", "permission": "Permission"}
 
     def left_text(x: dict) -> str:
         n = x["days"]

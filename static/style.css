@@ -956,3 +956,16 @@ input[type=password]::-ms-reveal { display: none; }
 @media print { .wait, .push-ask, .offline { display: none !important; } }
 /* inside a term the menu has eleven entries: without the small pictures it fits a laptop */
 @media (min-width: 901px) and (max-width: 1560px) { #menubar.long > .mitem > a > svg:first-child, #menubar.long > .mitem > button > svg:first-child { display: none; } }
+
+/* ------------------------------------------------------------------ requests of the teachers */
+.desk-log { list-style: none; margin: 14px 0 0; padding: 0; }
+.desk-log li { padding: 9px 0; border-top: 1px solid var(--line-2); }
+.desk-log li > span { color: var(--muted); font-size: 13px; margin-left: 8px; }
+.desk-log p { margin: 3px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
+.desk-one { max-width: 760px; font-size: 14px; }
+.desk-one h3 { margin: 20px 0 0; font-size: 14px; }
+.desk-one > .row { margin-top: 16px; }
+.desk-form { max-width: 640px; }
+.desk-form .field[hidden] { display: none; }
+.desk-time { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 12px; }
+@media (max-width: 560px) { .desk-time { grid-template-columns: 1fr 1fr; } .desk-time > :first-child { grid-column: 1 / -1; } }

@@ -3,18 +3,19 @@
 import { h } from "./grid.js";
 import { icon } from "./icons.js";
 import * as LV from "./leave.js";
+import * as DK from "./desk.js";
 
 let U = null;
 export const init = (ctx) => { U = ctx; };
 
-const KINDS = { leave: "Leave", classes: "Classes", exam: "Exams", circular: "Circulars" };
+const KINDS = { leave: "Leave", classes: "Classes", exam: "Exams", permission: "Permissions", problem: "Problems", circular: "Circulars" };
 const office = () => ["admin", "superadmin", "principal"].includes(U.me()?.role);
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const FROM = { admin: "the HOD", principal: "the principal" };
 const sender = (x) => FROM[x.author_role] || "the college office";
 const left = (x) => {
   const n = x.days, begin = x.kind === "leave" ? "Starts" : x.kind === "exam" ? "Starts" : "First";
-  return n === null ? LV.whenText(x.since) : n < 0 ? `Started ${plural(-n, "day")} ago` : n === 0 ? "Today" : n === 1 ? "Tomorrow" : x.kind === "classes" || x.kind === "request" ? `In ${n} days` : `${begin} in ${n} days`;
+  return n === null ? LV.whenText(x.since) : n < 0 ? `Started ${plural(-n, "day")} ago` : n === 0 ? "Today" : n === 1 ? "Tomorrow" : ["classes", "request", "permission"].includes(x.kind) ? `In ${n} days` : `${begin} in ${n} days`;
 };
 const soon = (x) => x.days !== null && x.days <= 1;
 const when = (ts) => LV.whenText(ts).replace(/^Today/, "today"); // inside a sentence
@@ -67,7 +68,7 @@ export async function viewInbox(alive) {
       h("button", { type: "button", "aria-current": x.id === S.sel ? "true" : null, onclick: () => open(x.id) },
         h("span", { class: "l1" }, h("b", null, x.title), h("span", { class: "due" + (soon(x) ? " soon" : "") }, left(x))),
         h("span", { class: "l2" }, x.text),
-        x.note ? h("span", { class: "tag" + (x.bulk || x.kind === "circular" ? "" : " w") }, LV.plainText(x.note)) : null));
+        x.note ? h("span", { class: "tag" + (x.bulk || x.kind === "circular" || (x.kind === "permission" && !x.problems.length) ? "" : " w") }, LV.plainText(x.note)) : null));
   };
   const drawBulk = () => {
     const easy = S.items.filter((x) => x.bulk), n = S.pick.size;
@@ -85,7 +86,7 @@ export async function viewInbox(alive) {
     tabs.hidden = kinds.length < 2;
     tabs.replaceChildren(...[["all", "All", n], ...kinds.map((k) => [k, KINDS[k], S.items.filter((x) => x.kind === k).length])].map(([k, l, c]) =>
       h("button", { type: "button", "aria-pressed": String(S.tab === k), onclick: () => { S.tab = k; if (!shown().some((x) => x.id === S.sel)) S.sel = narrow() ? null : shown()[0]?.id || null; draw(); detail(); } }, l, h("span", null, c))));
-    list.replaceChildren(...(n ? shown().map(row) : [h("div", { class: "ib-none" }, h("b", null, "All done"), "New leave applications, classes without a teacher and problems in the examinations appear here.")]));
+    list.replaceChildren(...(n ? shown().map(row) : [h("div", { class: "ib-none" }, h("b", null, "All done"), "New leave applications, requests of the teachers, classes without a teacher and problems in the examinations appear here.")]));
     drawBulk();
   };
   const approveMany = async () => {
@@ -139,6 +140,7 @@ export async function viewInbox(alive) {
     const head = [top, h("h3", null, x.title), h("p", { class: "sub" }, x.text)];
     if (x.kind === "circular") return det.replaceChildren(...head, ...paras(x.circular.body), fileButton(x.circular, true),
       h("div", { class: "row" }, U.btn("I have read this", "check", () => U.guarded(async () => { await U.api("POST", `/api/circulars/mine/${x.circular.id}/read`); await settled("Thank you. The sender can see that you have read it."); }), "primary")));
+    if (x.request) return det.replaceChildren(...head, ...DK.detail(x.request, settled));
     if (x.kind === "exam") return det.replaceChildren(...head, h("ul", { class: "ib-points" }, x.problems.map((p) => h("li", null, p)), x.more ? h("li", null, `and ${x.more} more`) : null),
       h("div", { class: "row" }, U.btn("Open the examination", "chevronRight", () => (location.hash = x.link), "primary")));
     if (det.dataset.id !== x.id) det.replaceChildren(...head, h("p", { class: "muted" }, "Loading …")); // the same request read again: it stays on the page meanwhile

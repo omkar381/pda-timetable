@@ -3,6 +3,7 @@
 // The data and the rules are the same as on the website: every screen reads and writes through the same server calls.
 import { h, entityGrid, printHeader, signatures } from "./grid.js";
 import * as LV from "./leave.js";
+import * as DK from "./desk.js";
 import * as IN from "./inbox.js";
 
 let U = null;
@@ -49,7 +50,7 @@ export function loginLook() {
 }
 export const officeHere = () => remember(false);
 /** Logged out, or somebody else: nothing of the last person stays. */
-export function forget() { DATA.clear(); FORM = null; OFF = null; NET = true; USER = null; }
+export function forget() { DATA.clear(); FORM = null; DESK = null; OFF = null; NET = true; USER = null; }
 
 /* ------------------------------------------------------------------ small helpers */
 const pad = (n) => String(n).padStart(2, "0");
@@ -89,6 +90,7 @@ const P = {
   inbox: ["M3.500 13.500l2.700-7.600a2 2 0 0 1 1.900-1.400h7.800a2 2 0 0 1 1.900 1.400l2.700 7.600V17a2.500 2.500 0 0 1-2.500 2.500H6A2.500 2.500 0 0 1 3.500 17zM3.500 13.500H9a3 3 0 0 0 6 0h5.500"],
   leave: ["M6.500 5h11a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-11a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z", "M3.500 9.800h17M8 3v4M16 3v4M9 14.800l2.100 2 3.900-3.900"],
   paper: ["M6 3.500h8l4.500 4.500v10a2.500 2.500 0 0 1-2.500 2.500H6zM13.500 3.500V8.500h5M9 12.500h6M9 16h4"], bell: ["M5 17h14l-1.600-2.400V10.500a5.400 5.400 0 0 0-10.800 0v4.100zM10 20h4"],
+  tool: ["M14.500 6.500a4 4 0 0 1 5-1.500l-2.800 2.800.4 2 2 .4L21.500 7.500a4.200 4.200 0 0 1-5.800 5l-6.900 6.900a2.100 2.100 0 0 1-3-3l6.900-6.900a4.200 4.200 0 0 1 1.800-3z"],
   mail: ["M6 5.500h12a2.500 2.500 0 0 1 2.500 2.500v8a2.500 2.500 0 0 1-2.500 2.500H6A2.500 2.500 0 0 1 3.500 16V8A2.500 2.500 0 0 1 6 5.500z", "M4.500 7.500l7.500 6 7.500-6"],
   search: ["M10.800 4a6.800 6.800 0 1 0 0 13.600 6.800 6.800 0 0 0 0-13.600zM15.800 15.800l4.700 4.700"], key: ["M8 11.500a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM11 12.700L19.500 4.200M16 7.700l2.800 2.800"],
   print: ["M7 8.500V3.500h10v5M7 17H5.500a2 2 0 0 1-2-2v-4.500a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2V15a2 2 0 0 1-2 2H17M7 13.500h10v7H7z"], book: ["M12 6.500c-2-1.500-4.500-2-8-2v13c3.500 0 6 .5 8 2 2-1.500 4.500-2 8-2v-13c-3.500 0-6 .5-8 2zM12 6.500v13"],
@@ -132,7 +134,7 @@ function step() {
 }
 
 /* ------------------------------------------------------------------ data: kept in memory, renewed behind the screen */
-const SRC = { my: "/api/my", leave: "/api/leave/me", reqs: "/api/leave/me/requests", done: "/api/leave/me/requests/answered", inbox: "/api/inbox", circ: "/api/circulars/mine", notes: "/api/notifications" };
+const SRC = { desk: "/api/requests/mine", my: "/api/my", leave: "/api/leave/me", reqs: "/api/leave/me/requests", done: "/api/leave/me/requests/answered", inbox: "/api/inbox", circ: "/api/circulars/mine", notes: "/api/notifications" };
 const DATA = new Map();
 let USER = null, NET = true, OFF = null; // OFF: {at, slow}: only the copy kept on this phone is there
 const get = (k) => DATA.get(k)?.v ?? null;
@@ -572,6 +574,7 @@ function drawLeave() {
   paint({ nav: "leave", body: [head, h("div", { class: "p-in", style: "padding-top:16px" },
     !r.types.length ? note("due", "Leave is not open in the app yet: the office has not confirmed the leave rules. Please apply on paper until then.") : h("div", { style: "margin:0 16px" }, act("p-b1 p-wide", "Take leave", () => startLeave({}))),
     runs.length ? [sec("Not sent yet"), card("", runs.map((xs) => { const a = xs[0].date, b = xs[xs.length - 1].date, n = (k) => uniq(xs.filter((x) => x.status === k).map((x) => x.colleague_name)); const s = n("asked").length ? `Waiting for ${list(n("asked"))}` : n("declined").length && !n("accepted").length ? `${list(n("declined"))} said no` : n("declined").length ? `${list(n("accepted"))} agreed, ${list(n("declined"))} said no` : `${list(n("accepted"))} agreed`; return row(h("span", { class: "p-date" }, h("b", null, at(a).getDate()), MONTHS[at(a).getMonth()].slice(0, 3)), `Leave ${range(a, b)}`, s, () => startLeave({ a, b }), null, "warn"); }))] : null,
+    (get("desk")?.items || []).length ? [sec("Permissions and problems", get("desk").items.length > 2 ? act("p-link", "Show all", () => go("#/requests")) : null), card("", get("desk").items.slice(0, 2).map(deskRow))] : null,
     sec("Your leave"), card("", shown.length ? shown.map(leaveRow) : h("p", { class: "p-pad p-grey" }, "You have not taken any leave yet."), !ALL_APPS && apps.length > shown.length ? more(`Show all ${apps.length}`, () => { ALL_APPS = true; drawLeave(); }) : null),
     others.length || rest.length ? [sec("Days left"), card("", others.map(balance), ALL_BAL ? rest.map(balance) : null, rest.length ? more(ALL_BAL ? "Show fewer" : `Other leave (${rest.length})`, () => { ALL_BAL = !ALL_BAL; drawLeave(); }) : null)] : null,
     r.blackouts.length ? [sec("Leave is limited on these dates"), card("", r.blackouts.map((x) => h("div", { class: "p-row" }, txt(x.name, range(x.start, x.end)), tag(x.mode === "block" ? "No leave" : "HOD decides", x.mode === "block" ? "bad" : "due"))))] : null,
@@ -616,10 +619,93 @@ async function newRequest() {
   if (!get("leave")) await U.guarded(() => fetchKeys(["leave"]));
   const r = get("leave");
   if (!r) return;
-  if (!r.types.length) return U.toast("Leave is not open in the app yet. Please apply on paper until then.", true);
   const { often, other } = tiles(), half = often.find((t) => t.config.half_day);
   const line = (name, text, l, fn) => act("p-row", [txt(name, text, "p-clip"), h("span", { style: "font-size:15px;color:#44514e;white-space:nowrap" }, l), chev()], fn);
-  sheet("New request", (sh) => { const start = (x) => () => sh.close(() => startLeave({ ...x, fresh: true })); const xs = often.map((t) => line(soft(t.name), t.description, left(t.code), start({ type: t.code }))); if (half) xs.splice(1, 0, line("Half a day", `Forenoon or afternoon, ${soft(half.name).toLowerCase()}`, "", start({ type: half.code, half: minute() < 720 ? "AN" : "FN" }))); if (other.length) xs.push(line("Other leave", other.slice(0, 3).map((t) => soft(t.name)).join(", ") + (other.length > 3 ? " and more" : ""), "", () => sh.close(() => { startLeave({ fresh: true }); OPEN_TYPES = true; }))); return xs; });
+  sheet("New request", (sh) => { const start = (x) => () => sh.close(() => startLeave({ ...x, fresh: true })); const xs = often.map((t) => line(soft(t.name), t.description, left(t.code), start({ type: t.code }))); if (half) xs.splice(1, 0, line("Half a day", `Forenoon or afternoon, ${soft(half.name).toLowerCase()}`, "", start({ type: half.code, half: minute() < 720 ? "AN" : "FN" }))); if (other.length) xs.push(line("Other leave", other.slice(0, 3).map((t) => soft(t.name)).join(", ") + (other.length > 3 ? " and more" : ""), "", () => sh.close(() => { startLeave({ fresh: true }); OPEN_TYPES = true; })));
+    if (!r.types.length) xs.push(h("p", { class: "p-grey", style: "padding:0 0 12px" }, "Leave is not open in the app yet. Please apply on paper until then."));
+    return [...xs, h("h3", { class: "p-h3 p-also" }, "Also"), line("Short permission", "Leave the college for an hour or two", "", () => sh.close(() => { DESK = null; go("#/requests/permission"); })), line("Report a problem", "A room, a computer, your timetable", "", () => sh.close(() => { DESK = null; go("#/requests/problem"); }))]; });
+}
+
+/* ------------------------------------------------------------------ short permission, report of a problem */
+let DESK = null; // what is written so far
+const deskKind = { ok: "ok", warn: "due", bad: "bad", neutral: "" };
+const deskTag = (x) => { const [t, k] = DK.state(x); return tag(t, deskKind[k]); };
+const deskRow = (x) => act("p-row", [pic(x.kind === "permission" ? "today" : "tool"), txt(x.title, x.kind === "permission" ? `${short(x.date)}, ${span(x.start_min, x.end_min)}` : x.text, "p-clip"), deskTag(x)], () => go(`#/requests/${x.id}`));
+
+function drawRequests() {
+  const xs = get("desk")?.items || [];
+  paint({ head: headBack("Your requests", "#/leave"), body: h("div", { class: "p-in", style: "padding-top:16px" }, xs.length ? card("", xs.map(deskRow)) : empty("Nothing sent yet", "Ask for short permission, or report a problem in a room.", act("p-b1", "New request", newRequest))) });
+}
+
+function drawDesk(id) {
+  const x = (get("desk")?.items || []).find((i) => i.id === id), head = headBack(x?.kind === "problem" ? "Problem report" : "Short permission", "#/requests");
+  if (!x) return paint({ head, body: empty("This request is not here", "", act("p-b1", "Your requests", () => swap("#/requests"))) });
+  const open = x.status === "open" && !x.over, given = x.status === "approved" && x.date >= today();
+  const path = x.log.map((e) => ({ s: ["reject", "decline", "withdrawn"].includes(e.what) ? "no" : "done", t: e.what === "sent" ? "You sent it" : e.what === "withdrawn" ? "You withdrew it" : e.what === "message" ? `${e.by} writes` : DK.STEP[e.what], d: [LV.whenText(e.ts), e.text].filter(Boolean).join(". ") }));
+  if (open) path.push({ s: "now", t: "With the HOD", d: "You get a message when it is answered" });
+  if (x.over) path.push({ s: "no", t: "Not answered in time", d: "" });
+  const back_ = () => sheet(given ? "Give the permission back?" : "Withdraw this request?", (sh) => [h("p", { class: "p-grey" }, given ? "The HOD is told that you stay." : "The HOD no longer sees it."), h("div", { class: "go" }, act("p-b1", given ? "Give it back" : "Withdraw", () => sh.close(() => U.guarded(async () => { await U.api("POST", `/api/requests/mine/${id}/withdraw`); await reload("desk"); U.toast("Withdrawn."); CUR?.draw(); }))), act("p-b2", "Keep it", () => sh.close()))]);
+  paint({ head, body: h("div", { class: "p-in", style: "padding-top:16px" },
+    card("p-pad", h("div", { style: "display:flex;justify-content:space-between;align-items:flex-start;gap:12px" }, h("h2", { class: "p-title" }, x.kind === "permission" ? long(x.date) : x.place || x.title), deskTag(x)), dl([x.kind === "permission" ? ["Time", span(x.start_min, x.end_min), true] : null, [x.kind === "permission" ? "Reason" : "What is wrong", x.text, true], x.classes.length ? ["Classes in this time", x.classes.map((c) => `${nameOf(c.label)}${c.sections ? `, ${c.sections}` : ""}`).join("; "), true] : null])),
+    h("div", { style: "height:12px" }), card("p-pad", h("h3", { class: "p-h3" }, "Where it is"), steps(path))),
+  foot: open || given ? act("p-b2 bad p-wide", given ? "I do not need it" : "Withdraw", back_) : null });
+}
+
+function deskSend(path, body, F) {
+  return U.guarded(async () => {
+    const r = await U.api("POST", `/api/requests/mine/${path}`, body);
+    if (DESK === F) DESK = null;
+    U.toast("Sent to the HOD. You get a message when it is answered.");
+    await fetchKeys(["desk"]).catch(() => {});
+    swap(`#/requests/${r.id}`);
+  });
+}
+
+function drawProblem() {
+  const F = (DESK = DESK?.kind === "problem" ? DESK : { kind: "problem", about: "room", place: "", text: "" }), places = get("desk")?.places || [];
+  const eAbout = h("div", { class: "p-types two", role: "group", "aria-label": "What is it about" }), eWhere = h("div"), eFoot = h("div", { class: "p-in" });
+  const text = h("textarea", { rows: 4, maxlength: 1000, value: F.text, placeholder: "For example: the projector does not start since Monday", oninput: (e) => { F.text = e.target.value; foot(); } });
+  const place = h("input", { type: "text", maxlength: 60, value: F.place, list: "p-places", autocomplete: "off", placeholder: "For example LH21", oninput: (e) => { F.place = e.target.value; foot(); } });
+  const kinds = [["room", "Room", "Projector, fan, lights"], ["lab", "Laboratory", "Computers, network"], ["timetable", "Timetable", "A wrong class or room"], ["other", "Something else", "Anything in the college"]];
+  const draw = () => {
+    eAbout.replaceChildren(...kinds.map(([k, a, b]) => act("", [h("b", null, a), b], () => { F.about = k; draw(); }, { "aria-pressed": String(F.about === k) })));
+    eWhere.replaceChildren(F.about === "timetable" ? "" : h("label", { class: "p-field", style: "margin-bottom:14px" }, "Where ", F.about === "other" ? h("small", null, "(if it has a place)") : null, place, h("datalist", { id: "p-places" }, places.map((p) => h("option", { value: p })))));
+    foot();
+  };
+  const foot = () => {
+    const miss = ["room", "lab"].includes(F.about) && !F.place.trim() ? ["Say which room it is", place] : F.text.trim().length < 5 ? ["Write what is wrong", text] : null;
+    eFoot.replaceChildren(h("p", { role: "status", style: "flex:1" }, h("b", null, "To the HOD"), miss ? miss[0] : "Ready to send"), act("p-b1", "Send", () => (miss ? miss[1].focus() : deskSend("problem", { about: F.about, place: F.place, text: F.text }, F)), { style: "min-width:132px" }));
+  };
+  paint({ head: headBack("Report a problem", "#/requests"), body: h("div", { class: "p-in" }, eAbout, card("p-pad", eWhere, h("label", { class: "p-field" }, "What is wrong", text))) });
+  root.append(h("div", { class: "p-foot" }, eFoot));
+  draw();
+}
+
+function drawPermission() {
+  const F = (DESK = DESK?.kind === "permission" ? DESK : { kind: "permission", ...DK.proposal(), text: "" }), gen = CUR.gen;
+  const eSay = h("div"), eFoot = h("div", { class: "p-in" });
+  let info = null, seq = 0, t = null;
+  const text = h("textarea", { rows: 2, maxlength: 500, value: F.text, placeholder: "For example: work at the bank", oninput: (e) => { F.text = e.target.value; foot(); } });
+  const field = (k, name, type, extra = {}) => h("label", { class: "p-field" }, name, h("input", { type, value: F[k], ...extra, oninput: (e) => { F[k] = e.target.value; info = null; foot(); clearTimeout(t); t = setTimeout(look, 300); } }));
+  const foot = () => {
+    const miss = F.text.trim().length < 3, bad = !info || !info.ok;
+    eFoot.replaceChildren(h("p", { role: "status", style: "flex:1" }, h("b", null, "To the HOD"), info && !info.ok ? "See the note in red" : !info ? "Looking at your classes" : miss ? "Write the reason" : "Ready to send"), act("p-b1", "Send", () => (miss ? text.focus() : deskSend("permission", { date: F.date, start: F.start, end: F.end, text: F.text }, F)), { disabled: bad, style: "min-width:132px" }));
+  };
+  const look = async () => {
+    const my = ++seq;
+    if (!F.date || !F.start || !F.end) return;
+    let r;
+    try { r = await U.api("GET", DK.timeQuery({ date: F.date, start: F.start, end: F.end })); } catch (e) { r = { ok: false, why: e.message, classes: [] }; }
+    if (my !== seq || gen !== GEN) return;
+    info = r;
+    eSay.replaceChildren(!r.ok ? note("bad", r.why) : r.classes.length ? note("due", h("b", null, r.classes.length === 1 ? "You have a class in this time. " : `You have ${r.classes.length} classes in this time. `), `${r.classes.map((c) => `${nameOf(c.label)}${c.sections ? `, ${c.sections}` : ""}, ${span(c.start, c.end)}`).join("; ")}. The HOD sees this.`) : h("p", { class: "p-grey", style: "margin:10px 20px 0;font-size:15px" }, "You have no class in this time."));
+    foot();
+  };
+  paint({ head: headBack("Short permission", "#/requests"), body: h("div", { class: "p-in", style: "padding-top:16px" }, card("p-pad", field("date", "Date", "date", { min: today(), max: add(today(), 60) }), h("div", { class: "p-times" }, field("start", "From", "time"), field("end", "To", "time"))), eSay,
+    h("div", { style: "margin-top:12px" }, card("p-pad", h("label", { class: "p-field" }, "Reason", text))), h("p", { class: "p-grey", style: "margin:12px 20px 0;font-size:15px" }, "For an hour or two. Nothing is taken from your leave.")) });
+  root.append(h("div", { class: "p-foot" }, eFoot));
+  foot();
+  look();
 }
 
 /* ------------------------------------------------------------------ Take leave */
@@ -905,7 +991,10 @@ export function show(parts, forced = false) {
   if (p === "inbox" || p === "circulars" || (p === "leave" && q === "requests")) { TAB = p === "inbox" && ["news", "done"].includes(q) ? q : "open"; return screen_([...KEYS_REQ(), "circ", "notes"], drawInbox, { nav: "inbox", title: "Inbox" }); }
   if (p === "leave" && q === "my" && +r2) return viewApp(+r2);
   if (p === "leave" && q === "new") return screen_(["my", "leave", days], () => drawApply(r2 ? { a: r2, b: r3 || r2, half: parts[4] || "" } : null), { title: "Take leave", live: false, to: "#/leave" });
-  if (p === "leave") return screen_([...base, "leave"], drawLeave, { nav: "leave", title: "Leave" });
+  if (p === "leave") return screen_([...base, "leave", "desk"], drawLeave, { nav: "leave", title: "Leave" });
+  if (p === "requests" && q === "problem") return screen_(["my", "desk"], drawProblem, { title: "Report a problem", live: false, to: "#/requests" });
+  if (p === "requests" && q === "permission") return screen_(["my", days], drawPermission, { title: "Short permission", live: false, to: "#/requests" });
+  if (p === "requests") return screen_(["my", "desk", days], () => (+q ? drawDesk(+q) : drawRequests()), { title: +q ? "Request" : "Your requests", to: +q ? "#/requests" : "#/leave" });
   if (p === "account" && q === "password") return screen_(["my"], () => drawPassword(false), { title: "Change password", live: false, to: "#/account" });
   if (p === "account") return screen_(["my", "leave", days], drawAccount, { title: "My account" });
   if (p === "find") return screen_(["my"], drawFind, { title: "Find", live: false });
@@ -928,6 +1017,6 @@ export function offline(copy, slow, parts) {
   GEN++;
   CUR = { live: false, painted: false, moved: step(), gen: GEN, keys: [], at: Date.now(), draw: () => {} };
   if (p === "week" || p === "day") { const s = /^\d{4}-\d\d-\d\d$/.test(q || "") && q >= OFF.start && q <= OFF.end ? q : today(); WEEK = monday(s); return p === "day" ? drawDay(s) : drawWeek(); }
-  if (["inbox", "leave", "circulars", "request", "account", "find"].includes(p)) return paint({ head: headTitle({ leave: "Leave", account: "My account", find: "Find" }[p] || "Inbox", h("div", { style: "height:16px" })), nav: p === "leave" ? "leave" : p === "account" || p === "find" ? "today" : "inbox", body: empty(slow ? "One moment" : "This needs internet", slow ? "The server is starting. This page opens by itself." : "Today and Week work without it.") });
+  if (["inbox", "leave", "circulars", "request", "requests", "account", "find"].includes(p)) return paint({ head: headTitle({ leave: "Leave", account: "My account", find: "Find" }[p] || "Inbox", h("div", { style: "height:16px" })), nav: p === "leave" ? "leave" : p === "account" || p === "find" ? "today" : "inbox", body: empty(slow ? "One moment" : "This needs internet", slow ? "The server is starting. This page opens by itself." : "Today and Week work without it.") });
   drawToday();
 }

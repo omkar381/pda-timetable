@@ -6,6 +6,7 @@ import * as SEAT from "./seating.js";
 import * as IN from "./inbox.js";
 import * as PH from "./phone.js";
 import * as GO from "./golive.js";
+import * as DK from "./desk.js";
 
 /* ====================================================================== basics */
 const $main = document.getElementById("main");
@@ -261,6 +262,7 @@ IN.init({ api, toast, guarded, confirmBox, btn, pageHead, card, callout, badge, 
 PH.init({ api, toast, guarded, btn, download, me: () => ME, version: () => VERSION, isPhone: () => isPhone(), isIOS: () => isIOS(), isStandalone: () => isStandalone(), canInstall: () => !!INSTALL_PROMPT || isPhone(), installApp: () => installApp(),
   route: () => route(), logout: () => logout(), setToken, minutes: (t) => periodMinutes(t), loadDay: () => DAY.load(), saveDay: (x) => DAY.save(x.my, x.leave, x.covers, x.days) });
 AN.init({ api, guarded, btn, pageHead, card, callout, badge, download });
+DK.init({ api, guarded, btn, pageHead, card, callout, badge, confirmBox, toast, setCrumbs, renderSide: () => renderSide(), setNav: (k) => (NAV = k), me: () => ME, isAdmin: () => isAdmin(), main: $main });
 GO.init({ api, guarded, btn, pageHead, card, callout, confirmBox, toast, download, recount: () => { IN.forget(); renderSide(); LV.poll(); } });
 SEAT.init({ api, toast, guarded, modal, confirmBox, btn, pageHead, card, callout, download, fmtTime, canEdit: () => canEdit() });
 
@@ -383,7 +385,7 @@ function renderSide() {
   const di = (k, label, ic) => h("a", { href: t(k), class: NAV === k ? "on" : "" }, icon(ic, 15), label);
   document.body.classList.toggle("fac", isFaculty()); // larger text and buttons for the teachers' three pages
   if (isFaculty()) {
-    $menu.replaceChildren(link("My timetable", "calendar", "#/", "my"), link("Take a leave", "calX", "#/leave", "leave"), link("Circulars", "file", "#/circulars", "circulars"), link("My account", "user", "#/account", "account"), h("span", { class: "spacer" }), searchBox());
+    $menu.replaceChildren(link("My timetable", "calendar", "#/", "my"), link("Take a leave", "calX", "#/leave", "leave"), link("Circulars", "file", "#/circulars", "circulars"), link("Requests", "clipboard", "#/requests", "requests"), link("My account", "user", "#/account", "account"), h("span", { class: "spacer" }), searchBox());
     return;
   }
   const items = isLeaveOffice() ? [link(["Inbox", IN.count()], "check", "#/", "inbox"), CTX ? null : link("Academic terms", "home", "#/terms", "home")] : // inside a term the path above the page leads there
@@ -403,7 +405,7 @@ function renderSide() {
       link("Import & export", "transfer", t("excel"), "excel"),
     );
   }
-  if (isLeaveOffice()) items.push(drop("Leave", "calX", ["leave", "leave-cal", "leave-bal", "leave-rep", "leave-apply", "leave-pol"], LV.menuItems(NAV)), link("Circulars", "file", "#/circulars", "circulars"));
+  if (isLeaveOffice()) items.push(drop("Leave", "calX", ["leave", "leave-cal", "leave-bal", "leave-rep", "leave-apply", "leave-pol"], LV.menuItems(NAV)), link("Circulars", "file", "#/circulars", "circulars"), CTX ? null : link("Requests", "clipboard", "#/requests", "requests"));
   if (isAdmin()) items.push(drop("Administration", "shield", ["users", "golive"], [h("a", { href: "#/users", class: NAV === "users" ? "on" : "" }, icon("users", 15), "Users & activity log"),
     h("a", { href: "#/golive", class: NAV === "golive" ? "on" : "" }, icon("check", 15), "Demo and real use")]));
   items.push(h("span", { class: "spacer" }), searchBox());
@@ -441,6 +443,23 @@ function renderFoot() {
     h("span", { class: "dev" }, `Timetable Management System ${VERSION ? "v" + VERSION : ""} · Designed & developed by `, h("b", null, "Omkar Padashetty"), ", B.E. CSE, 5th Semester, Section B"),
   );
 }
+
+/** Names for screen readers: a field in a table is called after its column, a button with only a picture after its tooltip. */
+function nameFields() {
+  for (const x of $main.querySelectorAll("td input:not([type=hidden]):not([aria-label]), td select:not([aria-label]), td textarea:not([aria-label])")) {
+    if (x.labels?.length) continue;
+    const td = x.closest("td"), tr = td.parentElement, head = td.closest("table")?.tHead?.rows;
+    const col = head?.length ? head[head.length - 1].cells[td.cellIndex]?.innerText.trim() : "", who = tr.querySelector("input[type=text], input:not([type])")?.value || tr.cells[0]?.innerText.trim() || "";
+    if (col) x.setAttribute("aria-label", who && who !== x.value ? `${col}, ${who}`.slice(0, 120) : col);
+  }
+  for (const x of $main.querySelectorAll("select:not([aria-label]), input[type=date]:not([aria-label]), input[type=time]:not([aria-label]), input[type=number]:not([aria-label])")) {
+    if (x.labels?.length || x.title) continue;
+    const near = x.closest("tr")?.cells[0]?.innerText || x.parentElement.innerText || x.parentElement.parentElement?.innerText || "";
+    x.setAttribute("aria-label", x.tagName === "SELECT" ? x.options[0]?.text || "Choose" : near.trim().split("\n")[0].slice(0, 60) || { date: "Date", time: "Time" }[x.type] || "Number");
+  }
+}
+let naming = 0;
+new MutationObserver(() => { cancelAnimationFrame(naming); naming = requestAnimationFrame(nameFields); }).observe($main, { childList: true, subtree: true });
 
 let ROUTE_NO = 0;
 let ROUTING = Promise.resolve();
@@ -482,6 +501,7 @@ async function showPage() {
       if (parts[0] === "account") return viewAccount();
       if (parts[0] === "leave") return await LV.route(parts);
       if (parts[0] === "circulars") return await IN.circulars(parts, alive);
+      if (parts[0] === "requests") return await DK.page(parts, alive);
       return await viewMy();
     }
     if (parts[0] === "test") return await viewTest(+parts[1]);
@@ -490,6 +510,8 @@ async function showPage() {
     CTX = null;
     if (parts[0] === "leave") return await LV.route(parts);
     if (parts[0] === "circulars" && isLeaveOffice()) return await IN.circulars(parts, alive);
+    if (parts[0] === "requests" && isLeaveOffice()) return await DK.page(parts, alive);
+    if (parts[0] === "deleted" && canEdit()) return await DK.deleted(alive);
     if (parts[0] === "users") return await viewUsers();
     if (parts[0] === "golive" && isAdmin()) {
       NAV = "golive";
@@ -650,7 +672,7 @@ async function viewHome() {
     h("dt", null, "Terms"), h("dd", null, String(res.terms.length)));
   $main.replaceChildren(
     pageHead(first, `Welcome, ${ME.username}. Timetable Management System of the Department of Computer Science & Engineering.`,
-      canEdit() ? [btn("Restore backup", "upload", restoreTerm), btn("Load PDA demo term", "database", demoTerm), btn("New term", "plus", newTerm, "primary")] : []),
+      canEdit() ? [btn("Recently deleted", "trash", () => (location.hash = "#/deleted")), btn("Restore backup", "upload", restoreTerm), res.real ? null : btn("Load PDA demo term", "database", demoTerm), btn("New term", "plus", newTerm, "primary")] : []),
     h("div", { class: "grid2", style: "grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)" },
       card("Academic terms", `${res.terms.length} term(s) — each term holds one semester's master data and timetables`,
         res.terms.length
@@ -690,7 +712,7 @@ async function renameTerm(t) {
   });
 }
 async function deleteTerm(t) {
-  if (!(await confirmBox(`Delete “${t.name}” and all of its timetables? This cannot be undone. Download a backup first if you are unsure.`, "Delete term", true))) return;
+  if (!(await confirmBox(`Delete “${t.name}” and all of its timetables, examinations and seating plans? You can bring it back for 30 days under “Recently deleted”.`, "Delete term", true))) return;
   await guarded(async () => {
     await api("DELETE", `/api/terms/${t.id}`);
     toast("Term deleted.");
@@ -867,7 +889,7 @@ function tabSettings(body) {
   const cadreBody = h("tbody");
   const drawCadres = () => cadreBody.replaceChildren(...Object.entries(st.cadre_max_hours).map(([k, v]) => h("tr", null, h("td", null, k),
     h("td", null, h("input", { type: "number", value: v, min: 0, max: 60, disabled: ro, oninput: (e) => { st.cadre_max_hours[k] = parseInt(e.target.value || "0", 10); markDirty(); } })),
-    h("td", null, ro ? null : btn("", "trash", () => { delete st.cadre_max_hours[k]; drawCadres(); markDirty(); }, "sm ghost danger")))));
+    h("td", null, ro ? null : btn("", "trash", () => { delete st.cadre_max_hours[k]; drawCadres(); markDirty(); }, "sm ghost danger", { title: `Remove ${k}` })))));
   drawCadres();
 
   const closedBox = h("div");
@@ -1848,7 +1870,7 @@ async function ttMore(v) {
       await api("POST", `/api/timetables/${tt.id}/lock-all`, { revision: tt.revision, locked: v === "lock" });
       toast(v === "lock" ? "Every class is locked." : "Every class is unlocked.");
     } else if (v === "del") {
-      if (!(await confirmBox(`Delete “${tt.name}”? This cannot be undone.`, "Delete timetable", true))) return;
+      if (!(await confirmBox(`Delete “${tt.name}”? You can bring it back for 30 days under “Recently deleted”.`, "Delete timetable", true))) return;
       await api("DELETE", `/api/timetables/${tt.id}`);
       location.hash = `#/term/${TV.term.id}/timetables`;
       return;
@@ -2133,7 +2155,7 @@ function drawTest() {
     guarded(async () => { const x = await api("PUT", `/api/tests/${tid}`, { revision: TS.test.revision, regenerate: true, ...r.plan }); viewTest(tid, x); toast("Prepared again."); });
   };
   const del = async () => {
-    if (!(await confirmBox(`Delete “${r.test.name}”? This cannot be undone.`, "Delete", true))) return;
+    if (!(await confirmBox(`Delete “${r.test.name}”? You can bring it back for 30 days under “Recently deleted”.`, "Delete", true))) return;
     guarded(async () => { await api("DELETE", `/api/tests/${tid}`); location.hash = `#/term/${r.test.term_id}/tests`; });
   };
   const movePaper = async (row) => {

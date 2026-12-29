@@ -32,7 +32,7 @@ assert hod.post("/api/golive/demo", headers=H).status_code == 403
 r = su.post("/api/golive/demo", headers=H); assert r.status_code == 200, r.text
 assert su.post("/api/golive/start", json={"confirm": "START", "leave": "open"}, headers=H).status_code == 409  # not at the same time
 while (j := su.get("/api/golive").json()["refresh"])["state"] == "running": time.sleep(0.3)
-assert j["state"] == "done" and j["records"] == 13, j
+assert j["state"] == "done" and j["records"] == 15, j
 apps = L.list_apps(); assert len(apps) == s["counts"]["leave"] and all(a["end"] >= (dt.date.today() - dt.timedelta(days=9)).isoformat() for a in apps), apps
 assert len(store.list_terms()) == 1 and len(store.list_users()) == users
 assert {"pending", "approved", "clarification", "rejected"} <= {a["status"] for a in apps}

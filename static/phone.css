@@ -343,3 +343,9 @@ body.tp-login .login-form .note { font-size: 15px; color: #56625f; }
 /* ---------- print: the timetable sheet, the same as on the website */
 #tp-print { display: none; }
 @media print { body.tp { overflow: visible; background: #fff; } body.tp #phone { display: none; } body.tp #tp-print { display: block; } }
+
+/* short permission, report of a problem */
+#phone .p-types.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#phone .p-times { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+#phone .p-times .p-field { margin-top: 0; }
+#phone .p-also { margin: 14px 0 2px; padding-top: 16px; border-top: 1px solid var(--line); }

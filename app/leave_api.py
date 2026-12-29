@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from . import cie, cover, keep, mailer
+from . import cie, cover, desk, keep, mailer
 from . import leave as L
 from . import store
 from .substitute import Engine, Taken
@@ -390,6 +390,8 @@ def build_router(H: Helpers) -> APIRouter:
             if own and (r["asker_key"].lower(), r["date"], r["start_min"]) == own:
                 continue
             tk.add(r["colleague_key"], r["date"], r["start_min"], r["end_min"], r["duration"] or 1)
+        for key, date, a, b in desk.away_rows():  # a short permission: away at that time, but no extra class
+            tk.add(key, date, a, b, 0)
         return tk
 
     def slot_dict(sl, free: list[dict]) -> dict:
@@ -1013,6 +1015,11 @@ def build_router(H: Helpers) -> APIRouter:
 
     # ------------------------------------------------------------ teacher (faculty PWA)
 
+    def places(key: str) -> list[str]:
+        """The rooms and laboratories of the terms in which this teacher works."""
+        ids = {o["term_id"] for o in term_options(key)} or {staff_of(key)["term_id"]}
+        return sorted({x.name.strip() for i in ids for x in lt(i)[1].rooms if x.name.strip()})
+
     def me_staff(user: dict) -> dict:
         if user["role"] != "faculty" or not user.get("teacher"):
             raise HTTPException(400, "This page is for faculty accounts.")
@@ -1148,7 +1155,7 @@ def build_router(H: Helpers) -> APIRouter:
         return app
 
     r.shared = SimpleNamespace(directory=lambda: directory(), scope_deps=scope_deps, scoped=scoped, finish_approval=lambda *a: finish_approval(*a), teacher_addrs=teacher_addrs,
-                               read_files=_files, institution=institution)  # used by inbox_api.py
+                               read_files=_files, institution=institution, me_staff=lambda u: me_staff(u), day_view=lambda *a: day_view(*a), places=lambda k: places(k))  # used by inbox_api.py
 
     @r.get("/api/leave/overview")
     def overview(user: dict = Depends(staff_only)):

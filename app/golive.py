@@ -24,7 +24,7 @@ from . import auth, backup, meta, store
 SINCE = "real_use_since"
 # what people did while trying the system; children before parents
 RECORDS = ("leave_files", "leave_actions", "leave_subs", "cover_requests", "leave_apps", "leave_ledger", "leave_counters",
-           "notifications", "mail_log", "circular_people", "circulars")
+           "notifications", "mail_log", "circular_people", "circulars", "office_requests")
 LETTERS = "abcdefghjkmnpqrstuvwxyz"  # without i, l and o, which are misread on paper
 DIGITS = "23456789"
 _busy = threading.Lock()

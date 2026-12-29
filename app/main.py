@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import analysis, auth, cie, golive, inbox_api, jobs, keep, leave, meta, search, store
+from . import analysis, auth, cie, desk, golive, inbox_api, jobs, keep, leave, meta, search, store, trash
 from . import backup as cloud_backup
 from . import seating
 from .checker import (
@@ -81,7 +81,7 @@ def warm_up() -> None:
     except Exception:
         pass
 
-VERSION = "2.10.0"
+VERSION = "2.11.0"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
@@ -91,11 +91,13 @@ store.init()
 leave.init()
 seating.init()
 inbox_api.init()
+desk.init()
+trash.init()
 _msg = auth.ensure_accounts()
 if _msg:
     print(_msg, flush=True)
 
-app = FastAPI(title="Timetable Management System", version=VERSION, docs_url=None, redoc_url=None)
+app = FastAPI(title="Timetable Management System", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
 login_throttle = auth.Throttle()
 OFFLINE = os.environ.get("TT_OFFLINE", "0") == "1"
 
@@ -158,6 +160,11 @@ async def _leave_err(_: Request, exc: leave.LeaveError):
     return JSONResponse({"detail": str(exc)}, status_code=exc.status)
 
 
+@app.exception_handler(OverflowError)
+async def _too_big(_: Request, exc: OverflowError):  # a number that the database cannot hold
+    return JSONResponse({"detail": "A number in this request is too large."}, status_code=400)
+
+
 @app.exception_handler(ImportErrors)
 async def _import_err(_: Request, exc: ImportErrors):
     return JSONResponse({"detail": "The file has problems.", "errors": exc.errors[:200]}, status_code=422)
@@ -186,7 +193,7 @@ def current_user(request: Request) -> dict:
     return user
 
 
-FACULTY_PATHS = ("/api/me", "/api/my", "/api/logout", "/api/search", "/api/leave/me", "/api/notifications", "/api/inbox", "/api/circulars/mine", "/api/push")
+FACULTY_PATHS = ("/api/me", "/api/my", "/api/logout", "/api/search", "/api/leave/me", "/api/notifications", "/api/inbox", "/api/circulars/mine", "/api/requests/mine", "/api/push")
 # the principal sees timetables like a viewer and works in the leave module
 
 
@@ -379,7 +386,7 @@ def issues_json(issues) -> list[dict]:
 
 @app.get("/api/terms")
 def terms(_: dict = Depends(current_user)):
-    return {"terms": store.list_terms(), "version": VERSION}
+    return {"terms": store.list_terms(), "version": VERSION, "real": golive.since() is not None}
 
 
 class TermIn(BaseModel):
@@ -399,6 +406,8 @@ def create_term(body: TermIn, user: dict = Depends(need("editor"))):
 
 @app.post("/api/terms/demo")
 def create_demo(user: dict = Depends(need("editor"))):
+    if golive.since():
+        raise HTTPException(409, "The college works with real data now. The demo term can no longer be loaded.")
     data = demo_data()
     tid = store.create_term("DEMO - PDA CSE & CSD odd sem 2026-27", data.model_dump())
     rows = demo_raw_rows(data)
@@ -479,7 +488,7 @@ def term_effective(tid: int, body: EffectiveIn, user: dict = Depends(need("admin
 @app.delete("/api/terms/{tid}")
 def delete_term(tid: int, user: dict = Depends(need("admin"))):
     t, _ = load_term(tid)
-    store.delete_term(tid)
+    trash.remove("term", tid, user["username"])
     store.audit(user["username"], "term_deleted", {"term": tid, "name": t["name"]})
     reconcile(None, user["username"])
     return {"ok": True}
@@ -946,7 +955,7 @@ def del_tt(ttid: int, user: dict = Depends(need("editor"))):
         raise HTTPException(409, "This is the approved Final timetable. The HOD must withdraw its approval (set it back to Tentative) before it can be deleted.")
     if tt["published"]:
         raise HTTPException(409, "This timetable is published. Unpublish it before deleting it.")
-    store.delete_timetable(ttid)
+    trash.remove("timetable", ttid, user["username"])
     store.audit(user["username"], "timetable_deleted", {"timetable": ttid, "name": tt["name"]})
     reconcile(tt["term_id"], user["username"])
     return {"ok": True}
@@ -1874,7 +1883,7 @@ def duty_pdf(test_id: int, kind: Literal["squad", "attenders"] = "squad", _: dic
 @app.delete("/api/tests/{test_id}")
 def delete_test(test_id: int, user: dict = Depends(need("editor"))):
     row, _, _ = load_test(test_id)
-    store.delete_test(test_id)
+    trash.remove("test", test_id, user["username"])
     store.audit(user["username"], "test_deleted", {"test": test_id, "name": row["name"]})
     reconcile(row["term_id"], user["username"])
     return {"ok": True}
@@ -1949,7 +1958,7 @@ def save_seating(sid: int, revision: int, body: seating.SeatPlan, user: dict = D
 @app.delete("/api/seatings/{sid}")
 def delete_seating(sid: int, user: dict = Depends(need("editor"))):
     row, _, _ = load_seating(sid)
-    seating.delete(sid)
+    trash.remove("seating", sid, user["username"])
     store.audit(user["username"], "seating_deleted", {"seating": sid, "title": row["title"]})
     return {"ok": True}
 
@@ -2035,6 +2044,8 @@ app.include_router(_leave_router)
 _inbox_router = inbox_api.build_router(current_user, load_term, _leave_router)
 app.include_router(_inbox_router)
 app.include_router(golive.build_router(need, app))
+app.include_router(desk.build_router(current_user, _leave_router.shared))
+app.include_router(trash.build_router(need, reconcile))
 
 
 @app.get("/sw.js")

@@ -278,6 +278,14 @@ def seed(app, again: bool = False) -> int:
     def s13():
         circular("Department meeting", "All teachers meet in the seminar hall on the next working day at 3.15 in the afternoon.")
 
-    for fn in (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13):
+    # small requests: a broken projector, and permission to leave for an hour
+    def s14():
+        client_for("Shailaja").call("POST", "/api/requests/mine/problem", json={"about": "room", "place": "LH21", "text": "The projector does not start. The lamp blinks red."})
+
+    def s15():
+        d = nth_work_day(1)
+        client_for("Amareshwari").call("POST", "/api/requests/mine/permission", json={"date": d.isoformat(), "start": "14:15", "end": "15:15", "text": "Work at the bank."})
+
+    for fn in (s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15):
         step(fn)
     return made
