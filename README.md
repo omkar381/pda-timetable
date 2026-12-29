@@ -295,6 +295,17 @@ token with *Contents: Read and write* on that repository only). `/healthz` shows
 time of the last save. Demo data is added only when nothing was restored.
 
 
+### Requests of the teachers, and restoring deleted work (v2.11.0)
+
+- **Requests** (`app/desk.py`, `static/desk.js`, phone screens in `static/phone.js`): a teacher reports a problem (a room, a laboratory, the
+  timetable, something else) or asks for a short permission to leave for an hour or two. Both arrive in the inbox of the department's HOD, who
+  answers them there. A permission shows the classes that fall into its time and how many were given in that month; the app sets no limit of its
+  own, because the college has not given one. An approved permission makes the teacher busy at that time when substitutes are looked for. Nothing
+  is taken from a leave balance. Teachers use only addresses below `/api/requests/mine`.
+- **Recently deleted** (`app/trash.py`, on *Academic terms*): deleted terms, timetables, examinations and seating plans are kept for 30 days and
+  come back whole. If another timetable was approved in the meantime, the Final one of a restored term comes back as Tentative.
+- After *Start real use* the demo term can no longer be loaded. The list of the server's addresses (`/openapi.json`) is no longer served.
+
 ### From the demo to real use (v2.10.0)
 
 - **Administration > Demo and real use** (`app/golive.py`, `static/golive.js`), for the super admin. *Make fresh demo records* renews the
