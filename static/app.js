@@ -273,14 +273,13 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || ["localho
 // A pressed message opens its page in the window that is already there.
 navigator.serviceWorker?.addEventListener("message", (e) => { const to = e.data?.open; if (typeof to === "string" && to.startsWith("#/")) { if (location.hash === to) route(); else location.hash = to; } });
 // Phones do not always offer installation by themselves (iPhone never does), so the page shows its own button.
-let INSTALL_PROMPT = null;
+let INSTALL_PROMPT = window.TT_INSTALL || null; // caught by install.js before this file was ready
 const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const isPhone = () => /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent) || isIOS();
 window.addEventListener("beforeinstallprompt", (e) => {
   e.preventDefault();
   INSTALL_PROMPT = e;
-  document.querySelectorAll(".install-app").forEach((b) => (b.hidden = false));
 });
 window.addEventListener("appinstalled", () => {
   INSTALL_PROMPT = null;
@@ -299,16 +298,20 @@ async function installApp() {
   const steps = isIOS()
     ? [step(1, "Open this page in Safari."), step(2, h("span", null, "Tap the ", h("b", null, "Share"), " button (the square with an arrow) at the bottom.")),
       step(3, h("span", null, "Choose ", h("b", null, "Add to Home Screen"), ", then ", h("b", null, "Add"), "."))]
+    : !isPhone() ? [step(1, "Open this page in Google Chrome or Microsoft Edge."),
+      step(2, h("span", null, "Chrome: ", h("b", null, "⋮"), " at the top right, ", h("b", null, "Cast, save and share"), ", then ", h("b", null, "Install page as app"), ".")),
+      step(3, h("span", null, "Edge: ", h("b", null, "…"), " at the top right, ", h("b", null, "Apps"), ", then ", h("b", null, "Install this site as an app"), ".")),
+      step(4, h("span", null, "If the menu shows ", h("b", null, "Open in app"), " instead, it is installed already."))]
     : [step(1, "Open this page in Google Chrome."), step(2, h("span", null, "Tap the ", h("b", null, "⋮"), " menu at the top right.")),
       step(3, h("span", null, "Choose ", h("b", null, "Install app"), " (or ", h("b", null, "Add to Home screen"), "), then ", h("b", null, "Install"), "."))];
-  await modal("Install the app on this phone", h("div", { class: "stack" },
+  await modal(isPhone() ? "Install the app on this phone" : "Install the app on this computer", h("div", { class: "stack" },
     h("p", { style: "margin:0" }, "The app opens full screen from its own icon, like any other app."),
     h("table", { class: "data" }, h("tbody", null, steps))));
 }
 function installButton(cls = "sm") {
-  const b = h("button", { class: cls + " install-app", onclick: installApp }, icon("download", 15), h("span", { class: "lbl" }, "Install app"));
+  const b = h("button", { type: "button", class: cls + " install-app", onclick: installApp }, icon("download", 15), h("span", { class: "lbl" }, "Install app"));
   b.title = "Install the app on this device";
-  b.hidden = isStandalone() || !(INSTALL_PROMPT || isPhone());
+  b.hidden = isStandalone();
   return b;
 }
 

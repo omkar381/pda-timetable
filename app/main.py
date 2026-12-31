@@ -81,7 +81,7 @@ def warm_up() -> None:
     except Exception:
         pass
 
-VERSION = "2.11.1"
+VERSION = "2.11.2"
 STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD = 5 * 1024 * 1024
 
