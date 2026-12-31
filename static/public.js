@@ -1,4 +1,4 @@
-import { h, entityGrid, collegeGrid, printHeader, signatures } from "./grid.js";
+import { h, credits, entityGrid, collegeGrid, printHeader, signatures } from "./grid.js";
 import { icon } from "./icons.js";
 
 const $main = document.getElementById("main");
@@ -25,7 +25,7 @@ async function start() {
       h("span", { class: "name" }, st.institution || "Time Table"),
       h("span", { class: "app" }, h("b", null, "Time Table"), st.department ? "  ·  " + st.department : "")),
   );
-  $foot.replaceChildren(h("span", null, `© ${new Date().getFullYear()} `, h("b", null, st.institution || "")), h("span", { class: "dev" }, "Timetable Management System · Designed & developed by ", h("b", null, "Omkar Padashetty"), ", B.E. CSE, 5th Semester, Section B"));
+  $foot.replaceChildren(h("span", null, `© ${new Date().getFullYear()} `, h("b", null, st.institution || "")), h("div", { class: "dev" }, "Timetable Management System", credits()));
   const nm = {
     section: Object.fromEntries(snap.sections.map((s) => [s.id, s.name])),
     teacher: Object.fromEntries(snap.teachers.map((t) => [t.id, t.short || t.name])),

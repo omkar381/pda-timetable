@@ -1,4 +1,4 @@
-import { h, names, entityGrid, collegeGrid, printHeader, signatures } from "./grid.js";
+import { h, names, credits, entityGrid, collegeGrid, printHeader, signatures } from "./grid.js";
 import { icon } from "./icons.js";
 import * as LV from "./leave.js";
 import * as AN from "./insight.js";
@@ -443,7 +443,7 @@ function renderFoot() {
   const year = new Date().getFullYear();
   $foot.replaceChildren(
     h("span", null, `© ${year} `, h("b", null, COLLEGE.name), ` · ${COLLEGE.dept}`),
-    h("span", { class: "dev" }, `Timetable Management System ${VERSION ? "v" + VERSION : ""} · Designed & developed by `, h("b", null, "Omkar Padashetty"), ", B.E. CSE, 5th Semester, Section B"),
+    h("div", { class: "dev" }, `Timetable Management System ${VERSION ? "v" + VERSION : ""}`, credits()),
   );
 }
 

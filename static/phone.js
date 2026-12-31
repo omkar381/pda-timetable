@@ -1,7 +1,7 @@
 // The teachers' phone app: Today, Week, Inbox, Leave and "Take leave", drawn for a thumb on a phone.
 // It shows only for a teacher's login on a phone (in the browser or installed); everybody else, and teachers at a computer, get the website.
 // The data and the rules are the same as on the website: every screen reads and writes through the same server calls.
-import { h, entityGrid, printHeader, signatures } from "./grid.js";
+import { h, credits, entityGrid, printHeader, signatures } from "./grid.js";
 import * as LV from "./leave.js";
 import * as DK from "./desk.js";
 import * as IN from "./inbox.js";
@@ -936,7 +936,7 @@ function drawAccount() {
     card("p-who", h("span", { class: "p-face big", "aria-hidden": "true" }, initials(t?.name || U.me().username)), h("div", null, h("h2", null, t?.name || U.me().username), h("p", null, t?.designation || "Faculty", r?.staff?.department ? [h("br"), r.staff.department] : null))),
     card("", msg, h("div", { class: "p-row" }, pic("week"), txt("Timetable without internet", saved?.days ? `Saved on this phone ${when(saved.at / 1000)}` : "Not saved yet")), r ? link("mail", "E-mail", mail || "Add it to get decisions by e-mail too", email) : null),
     card("", !U.isStandalone() && U.canInstall() ? link("phone", "Put the app on the home screen", "It opens full screen from its own icon", U.installApp) : null, link("search", "Find a class, a room or a teacher", null, () => go("#/find")), my?.timetable ? link("print", "Print my timetable", "The sheet with the college heading", () => printWeek(my)) : null, link("key", "Change password", null, () => go("#/account/password")), link("book", "User manual", null, () => window.open("/static/manual/manual.html", "_blank", "noopener"))),
-    h("p", { class: "p-end" }, `Username ${U.me().username}. Version ${U.version()}.`)),
+    h("div", { class: "p-end" }, `Username ${U.me().username}. Version ${U.version()}.`, credits())),
   foot: act("p-b2 p-wide", "Log out", () => sheet("Log out?", (sh) => [h("p", { class: "p-grey" }, "Messages to this phone stop, and the saved timetable is removed from it."), h("div", { class: "go" }, act("p-b1", "Log out", () => sh.close(() => U.logout())), act("p-b2", "Stay", () => sh.close()))])) });
 }
 function printWeek(my) {

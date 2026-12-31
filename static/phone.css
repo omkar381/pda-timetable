@@ -295,6 +295,7 @@ body:not(.tp) #phone { display: none; }
 #phone .p-switch i { width: 24px; height: 24px; border-radius: 12px; background: #fff; }
 #phone [aria-checked="true"] .p-switch { background: var(--c); justify-content: flex-end; }
 #phone .p-end { padding: 18px 20px 4px; text-align: center; font-size: 13px; color: var(--grey); }
+#phone .p-end .credits { margin-top: 10px; line-height: 1.45; } #phone .p-end .credits b { font-weight: 650; color: var(--ink); } #phone .p-end .credits small { display: block; font-size: 12px; }
 #phone input:focus, #phone textarea:focus, #phone select:focus { box-shadow: none; border-color: var(--c); outline: 2px solid var(--c); outline-offset: 0; }
 #phone .p-find input:focus { outline: 2px solid var(--a); }
 #phone .p-find { position: relative; margin: 6px 0 16px; }

@@ -33,6 +33,9 @@ export function h(tag, props, ...kids) {
   return el;
 }
 
+/** Who made this software: the same words in the footer, on the public timetable and in the phone app. */
+export const credits = () => h("p", { class: "credits" }, "Developed by ", h("b", null, "Kaotilya Business Technologies"), " and ", h("b", null, "Omkar Padashetty"), h("small", null, "With Pruthviraj"));
+
 export function names(data) {
   const m = (arr, f) => Object.fromEntries(arr.map((x) => [x.id, f(x)]));
   return {

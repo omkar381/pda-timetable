@@ -88,7 +88,11 @@ footer#foot {
   border-top: 3px solid var(--gold);
 }
 footer#foot b { color: #fff; font-weight: 600; }
-footer#foot .dev { margin-left: auto; }
+footer#foot .dev { margin-left: auto; text-align: right; }
+footer#foot .credits { margin: 3px 0 0; color: inherit; }
+.credits b { white-space: nowrap; }
+footer#foot .credits small { display: block; margin-top: 1px; font-size: 11px; opacity: .85; }
+@media (max-width: 640px) { footer#foot .dev { margin-left: 0; text-align: left; } }
 body.bare #brandbar .right, body.bare #menubar, body.bare #top { display: none; }
 
 /* ---------- page header ---------- */
