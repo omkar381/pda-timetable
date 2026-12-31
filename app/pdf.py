@@ -76,14 +76,22 @@ def _letterhead(data: TermData, title: str, width: float):
     return t
 
 
-def _footer(data: TermData, stamp: str):
+CREDIT = "Developed by Kaotilya Business Technologies"
+
+
+def _footer(data: TermData, stamp: str, credit: str = ""):
+    """The line at the foot of a page. ``credit``: who made the software, very small under it (timetables only, not examination papers)."""
     def draw(canvas, doc):
         canvas.saveState()
         canvas.setFont("Helvetica", 6.5)
         canvas.setFillColor(colors.HexColor("#6b7280"))
         w, _ = doc.pagesize
-        canvas.drawString(doc.leftMargin, 6 * mm, f"{data.settings.institution}  ·  {data.settings.department}")
-        canvas.drawRightString(w - doc.rightMargin, 6 * mm, f"{stamp}  ·  Page {doc.page}")
+        y = (8.4 if credit else 6) * mm
+        canvas.drawString(doc.leftMargin, y, f"{data.settings.institution}  ·  {data.settings.department}")
+        canvas.drawRightString(w - doc.rightMargin, y, f"{stamp}  ·  Page {doc.page}")
+        if credit:
+            canvas.setFont("Helvetica", 4.5)
+            canvas.drawCentredString(w / 2, 4.4 * mm, credit)
         canvas.restoreState()
 
     return draw
@@ -178,7 +186,7 @@ def master_pdf(data: TermData, flats: list[Flat], title: str, bad: set | None = 
     story.extend(_allotment(data, W))
     story.append(Spacer(1, 2))
     story.append(_signatures(data, W))
-    doc.build(story, onFirstPage=_footer(data, stamp), onLaterPages=_footer(data, stamp))
+    doc.build(story, onFirstPage=_footer(data, stamp, CREDIT), onLaterPages=_footer(data, stamp, CREDIT))
     return buf.getvalue()
 
 
@@ -307,5 +315,5 @@ def entity_pdf(data: TermData, flats: list[Flat], title: str, kind: str) -> byte
         story.append(PageBreak())
     if not story:
         story.append(Paragraph("Nothing to print.", S_LEFT))
-    doc.build(story, onFirstPage=_footer(data, stamp), onLaterPages=_footer(data, stamp))
+    doc.build(story, onFirstPage=_footer(data, stamp, CREDIT), onLaterPages=_footer(data, stamp, CREDIT))
     return buf.getvalue()
