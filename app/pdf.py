@@ -90,7 +90,7 @@ def _footer(data: TermData, stamp: str, credit: str = ""):
         canvas.drawString(doc.leftMargin, y, f"{data.settings.institution}  ·  {data.settings.department}")
         canvas.drawRightString(w - doc.rightMargin, y, f"{stamp}  ·  Page {doc.page}")
         if credit:
-            canvas.setFont("Helvetica", 4.5)
+            canvas.setFont("Helvetica", 5.8)
             canvas.drawCentredString(w / 2, 4.4 * mm, credit)
         canvas.restoreState()
 
