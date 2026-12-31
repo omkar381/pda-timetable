@@ -1,6 +1,6 @@
 // Service worker of the installable app (PWA). The app shell is kept so it opens without a network;
 // data (/api/...) is never cached, so nobody sees stale leave balances or approvals.
-const CACHE = "pda-shell-v2.11.0";
+const CACHE = "pda-shell-v2.11.1";
 const SHELL = ["/", "/static/style.css", "/static/config.js", "/static/app.js", "/static/grid.js", "/static/icons.js", "/static/leave.js", "/static/inbox.js", "/static/phone.js", "/static/phone.css", "/static/fonts/mona-sans.woff2", "/static/insight.js", "/static/seating.js", "/static/golive.js", "/static/desk.js",
   "/static/brand/pda-emblem.png", "/static/brand/icon-192.png", "/manifest.webmanifest"];
 
@@ -16,7 +16,8 @@ self.addEventListener("activate", (e) => {
 // seconds (a sleeping server, a weak signal), the whole page comes from the copy, so that old and new files are never mixed.
 const WAIT = 4000;
 let slowUntil = 0;
-const kept = (req) => caches.match(req, { ignoreSearch: true }).then((m) => m || (req.mode === "navigate" ? caches.match("/") : undefined));
+// ignoreVary: the server marks its files "Vary: Origin" when other websites may use it, and a script asks with an Origin that the kept copy was not asked with
+const kept = (req) => caches.match(req, { ignoreSearch: true, ignoreVary: true }).then((m) => m || (req.mode === "navigate" ? caches.match("/") : undefined));
 
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
