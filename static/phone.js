@@ -293,18 +293,13 @@ function classSheet(s, x) {
     s >= today() ? h("div", { class: "go" }, act("p-b2", "Take leave on this day", () => sh.close(() => startLeave({ a: s, b: s })))) : null]);
 }
 
-/* ------------------------------------------------------------------ the strip of one day's periods */
-function dayStrip(s, items, hot) {
-  const di = dayIndex(s), out = [];
-  let gap = 0;
-  for (const p of periods()) {
-    const x = items.find((i) => i.start < p.b && p.a < i.end), last = out[out.length - 1];
-    if (x && last?.x === x) { last.b = p.b; gap = p.gap; continue; }
-    if (x || !closed(di, p.i)) out.push({ x, a: p.a, b: p.b, p, gap });
-    gap = p.gap;
-  }
-  return h("div", { class: "p-strip", role: "img", "aria-label": out.filter((o) => o.x).map((o) => `${clock(o.a)}: ${title(o.x)}`).join(", ") || "No classes" }, out.map((o) => h("div", { class: o.gap ? `g${o.gap}` : "", style: `flex:${o.b - o.a}` },
-    h("div", { class: "b " + (!o.x ? "" : hot(o.x) ? "hot" : hot(o.x) === null ? "gone" : "own") }, o.x ? [h("b", { class: brief(o.x).length > 6 ? "s" : "" }, brief(o.x)), h("span", null, o.x.role ? "Exam" : few(o.x.sections))] : o.p.label), h("p", null, clock(o.a)))));
+/* ------------------------------------------------------------------ one class as a line of plain words */
+/** The time, the full name of the subject, the students, and the room. Today's lines also say which class is on now and which are over. */
+function classRow(s, x) {
+  const m = minute(), here = s === today(), now = here && x.start <= m && m < x.end, over = s < today() || (here && x.end <= m), wide = String(x.rooms || "").length > 8; // a long name of a room gets a line of its own
+  return act(`p-row p-cls${now ? " now" : over ? " over" : ""}`, [h("span", { class: "p-date time" }, h("b", null, clock(x.start)), `to ${clock(x.end)}`),
+    h("span", { class: "p-txt" }, title(x), h("span", null, group(x)), x.for ? h("span", null, `For ${x.for}`) : null, wide ? h("span", null, `${x.role ? "Hall" : "Room"}: `, h("b", null, x.rooms)) : null, now ? h("span", { class: "on" }, "Now") : null),
+    x.rooms && !wide ? h("span", { class: "p-room" }, x.role ? "Hall" : "Room", h("b", null, x.rooms)) : null], () => classSheet(s, x));
 }
 
 /* ------------------------------------------------------------------ Today */
@@ -325,11 +320,9 @@ function nowCard() {
   else if (!my.timetable && !items.length) top = say("No timetable yet", "It appears here as soon as the HOD approves it.");
   else if (items.length) top = say("Your classes are over for today", coming());
   else top = say("You have no classes today", coming());
-  const after = cur ? items.find((x) => x.start >= cur.end) : null;
-  return card("p-now p-in", top, items.length ? dayStrip(s, items, (x) => x === cur || (x.end <= m ? null : false)) : null,
-    after ? act("next", [h("span", { class: "p-grey" }, "Next"), h("b", null, `${title(after)}${after.sections ? `, ${after.sections}` : ""}`), h("span", null, [clock(after.start), after.rooms].filter(Boolean).join(" in ")), chev()], () => classSheet(s, after)) : null);
+  return h("div", null, card("p-now p-in", h("div", { class: "in" }, top)),
+    items.length > 1 ? [h("div", { class: "p-sec p-in" }, h("h2", { class: "p-h2" }, "Today's classes")), card("p-in", items.map((x) => classRow(s, x)))] : null);
 }
-const timeRow = (s, x) => row(h("span", { class: "p-date time" }, h("b", null, clock(x.start)), clock(x.end)), title(x), [group(x), x.rooms, x.for ? `for ${x.for}` : ""].filter(Boolean).join(", "), () => classSheet(s, x));
 
 function waitRows(w, max = 99) {
   const reqs = w.asked.map((x, i) => row(face(x.asker_name, i), x.asker_name, `${code(x)} for ${x.sections || "a class"}, ${short(x.date)} at ${clock(x.start_min)}`, () => go(`#/request/${x.id}`)));
@@ -367,7 +360,7 @@ function drawToday() {
   paint({ nav: "today", body: [head(t), c,
     OFF ? null : [sec("Waiting for you", w.n > 3 ? act("p-link", `See all ${w.n}`, () => go("#/inbox")) : null), card("", rows.length ? rows : h("p", { class: "p-pad p-grey" }, "Nothing. You have answered everything."))],
     OFFER.el ? h("div", { style: "margin-top:12px" }, OFFER.el) : null,
-    nd ? [sec(nd === add(s, 1) ? "Tomorrow" : long(nd), dayOf(nd).leave ? tag("Half a day of leave") : null), card("", itemsOf(nd).map((x) => timeRow(nd, x)))] : null] });
+    nd ? [sec(nd === add(s, 1) ? "Tomorrow" : long(nd), dayOf(nd).leave ? tag("Half a day of leave") : null), card("", itemsOf(nd).map((x) => classRow(nd, x)))] : null] });
   CUR.tick = () => { if (!c.contains(document.activeElement) || document.activeElement === document.body) { const f = nowCard(); c.replaceWith(f); c = f; } };
 }
 
@@ -387,7 +380,29 @@ function weekHead(mode, sel) {
 }
 const noClasses = () => { const my = get("my"); return !my?.teacher ? my?.message : !my.timetable && !(my.duties || []).length ? "The timetable appears here as soon as the HOD approves it." : ""; };
 
+/** The week as a list or as the table of the notice board; the phone remembers the choice. */
+const ASTABLE = "tt_phone_table";
+const asTable = () => { try { return localStorage.getItem(ASTABLE) === "1"; } catch { return false; } };
+const lookButton = (text, on) => h("div", { class: "p-look p-in" }, act("p-b2 p-small p-wide", text, () => { try { on ? localStorage.setItem(ASTABLE, "1") : localStorage.removeItem(ASTABLE); } catch { /* private window */ } TOPS.delete(location.hash); if (CUR) CUR.painted = false; drawWeek(); }));
+const dutyCard = () => { const xs = (get("my").duties || []).filter((x) => x.date >= today()); return xs.length ? [sec("Exam duties"), card("p-in", xs.map(dutyRow))] : null; };
+
 function drawWeek() {
+  if (noClasses()) return paint({ head: headTitle("Week"), nav: "week", body: empty("No timetable yet", noClasses()) });
+  if (asTable()) return drawTable();
+  const fresh = !CUR?.painted && !TOPS.get(location.hash);
+  const days = weekdays().map((d) => add(WEEK, (d.n + 6) % 7)).map((s) => {
+    const d = dayOf(s), items = itemsOf(s), now = s === today(), free = d.leave ? null : offText(d) ? `Holiday: ${offText(d)}` : "No classes";
+    return h("section", { class: `p-dayset${now ? " p-td" : s < today() ? " p-old" : ""}` }, h("div", { class: "p-sec p-in" }, h("h2", { class: "p-h2" }, long(s)), now ? tag("Today", "now") : null),
+      card("p-in", d.leave ? act("p-row", [h("span", { class: "p-txt" }, soft(d.leave.name), h("span", null, d.leave.half ? `Approved for the ${d.leave.half === "FN" ? "forenoon" : "afternoon"}` : "Approved for the whole day")), chev()], () => go(`#/leave/my/${d.leave.id}`)) : null,
+        items.length ? items.map((x) => classRow(s, x)) : free ? h("p", { class: "p-pad p-grey" }, free) : null));
+  });
+  paint({ head: weekHead("week"), nav: "week", body: [days, dutyCard(), lookButton("Show as a table", true)] });
+  const box = root.querySelector(".p-scroll"), t = fresh && box?.querySelector(".p-dayset.p-td");
+  if (t) box.scrollTop = t.offsetTop - box.offsetTop;
+  if (WEEK === monday(today())) CUR.tick = () => { if (!SHEET) drawWeek(); };
+}
+
+function drawTable() {
   if (noClasses()) return paint({ head: headTitle("Week"), nav: "week", body: empty("No timetable yet", noClasses()) });
   const ps = periods(), H = 60, TOP = 58, GAP = [0, 10, 24];
   let y = TOP;
@@ -415,9 +430,8 @@ function drawWeek() {
     ys.map((p) => h("div", { class: "hour", style: `top:${p.t}px` }, h("b", null, p.label), clock(p.a))), ys.filter((p) => p.gap === 2 && p.i < ys.length - 1).map((p) => h("div", { class: "lunch", style: `top:${p.e}px;height:${GAP[2]}px` }, `Lunch, ${span(p.b, ys[p.i + 1].a)}`)),
     cols.map(column));
   const key = [["", "Class"], ["lab", "Lab"], ["cover", "For a colleague"], ["exam", "Exam duty"]].filter(([k]) => seen.has(k));
-  const duties = (get("my").duties || []).filter((x) => x.date >= today());
   paint({ head: weekHead("week"), nav: "week", white: true, body: [h("div", { class: "p-in" }, body, key.length ? h("div", { class: "p-key" }, key.map(([k, t]) => h("span", null, h("i", { class: k }), t))) : null),
-    h("div", { class: "p-below" }, sec("Exam duties"), card("p-in", duties.length ? duties.map(dutyRow) : h("p", { class: "p-pad p-grey" }, "You have no exam duties at present.")))] });
+    h("div", { class: "p-below" }, lookButton("Show as a list", false), dutyCard())] });
 }
 const dutyRow = (x) => row(h("span", { class: "p-date" }, h("b", null, at(x.date).getDate()), MONTHS[at(x.date).getMonth()].slice(0, 3)), [x.subject, x.class].filter(Boolean).join(", ") || x.test, [`${x.test}, ${x.time_text}`, x.rooms.length ? `${x.role}, hall ${x.rooms.join(" and ")}` : x.role], () => {
   const [a, b] = x.start.split(":").map(Number), it = itemsOf(x.date).find((i) => i.role && i.start === a * 60 + b);
@@ -431,8 +445,8 @@ function drawDay(s) {
   const ps = periods();
   const block = (x) => {
     used.add(x);
-    const cur = now && x.start <= m && m < x.end, over = ps.filter((p) => x.start < p.b && p.a < x.end);
-    return h("div", { class: "p-slot" }, h("p", null, h("b", null, clock(x.start)), x.role ? "Exam" : over.map((p) => p.label).join(", ")), act(`p-block ${cur ? "now" : tone(x)}`, [h("span", { class: "n" }, title(x), h("span", null, [group(x), x.for ? `for ${x.for}` : ""].filter(Boolean).join(", "))), h("span", { class: "e" }, h("span", null, x.rooms), h("span", null, cur ? `${lasting(x.end - m)} left` : `to ${clock(x.end)}`))], () => classSheet(s, x), { style: `min-height:${Math.min(160, 64 + (x.end - x.start) * 0.5)}px` }));
+    const cur = now && x.start <= m && m < x.end;
+    return h("div", { class: "p-slot" }, h("p", null, h("b", null, clock(x.start)), x.role ? "Exam" : null), act(`p-block ${cur ? "now" : tone(x)}`, [h("span", { class: "n" }, title(x), h("span", null, [group(x), x.for ? `for ${x.for}` : ""].filter(Boolean).join(", "))), h("span", { class: "e" }, h("span", null, x.rooms), h("span", null, cur ? `${lasting(x.end - m)} left` : `to ${clock(x.end)}`))], () => classSheet(s, x), { style: `min-height:${Math.min(160, 64 + (x.end - x.start) * 0.5)}px` }));
   };
   if (d.leave) out.push(h("div", { style: "margin-bottom:12px" }, act("p-block p-wide", [h("span", { class: "n" }, soft(d.leave.name), h("span", null, d.leave.half ? `Approved for the ${d.leave.half === "FN" ? "forenoon" : "afternoon"}` : "Approved for the whole day")), null], () => go(`#/leave/my/${d.leave.id}`))));
   if (offText(d)) out.push(h("p", { class: "p-say", style: "margin:0 0 12px" }, `Holiday: ${offText(d)}. There are no classes.`));
@@ -441,7 +455,7 @@ function drawDay(s) {
     const xs = items.filter((x) => !used.has(x) && x.start < p.b && p.a < x.end), busy = items.some((x) => x.start < p.b && p.a < x.end);
     const mine = d.leave?.half && !busy ? (p.a >= (ps.find((q) => q.gap === 2)?.b ?? 780) ? "AN" : "FN") === d.leave.half : false;
     out.push(...xs.map(block));
-    if (!busy && !whole && !closed(di, p.i)) out.push(h("div", { class: "p-slot free" }, h("p", null, h("b", null, clock(p.a)), p.label), h("div", null, mine ? "On leave" : "Free")));
+    if (!busy && !whole && !closed(di, p.i)) out.push(h("div", { class: "p-slot free" }, h("p", null, h("b", null, clock(p.a))), h("div", null, mine ? "On leave" : "Free")));
     const q = ps[i + 1];
     if (p.gap && q && !whole && !closed(di, q.i) && !items.some((x) => x.start < q.a && p.b < x.end)) out.push(h("p", { class: "p-gap" }, `${p.gap === 2 ? "Lunch" : "Break"}, ${span(p.b, q.a)}`));
   });
